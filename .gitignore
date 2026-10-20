@@ -4,6 +4,9 @@
 /build/
 /.bin/
 
+# Agent skills library (installed outside the project when needed)
+.agents/
+
 # Godot 4.2+ specific ignores
 ~*.dll
 

@@ -7,6 +7,8 @@ signal held_changed
 const SPEED := 200.0
 const JUMP_VELOCITY := -450.0
 const MAX_FALL_SPEED := 1000.0
+## Shots per second cap, so a flat FIRE_RATE effect can't push the weapon past it (or into 0/∞).
+const MAX_FIRE_RATE := 20.0
 const PROJECTILE_SCENE := preload("res://scenes/projectile.tscn")
 const PROJECTILE_SPAWN_OFFSET := 16.0
 const STEP_HEIGHT := float(Map.CELL_SIZE)
@@ -170,7 +172,7 @@ func _physics_process(delta: float) -> void:
 	var weapon := held_weapon()
 	if weapon and fire_cooldown == 0.0 and _is_trigger_pulled(weapon):
 		_shoot(weapon)
-		fire_cooldown = 1.0 / held_stats.value(Effect.Stat.FIRE_RATE)
+		fire_cooldown = 1.0 / clampf(held_stats.value(Effect.Stat.FIRE_RATE), 0.0, MAX_FIRE_RATE)
 
 	_step_up_ledge(delta)
 	move_and_slide()

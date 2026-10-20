@@ -21,7 +21,7 @@ Godot binary is `.bin/godot`; `make build` requires it (installed by the GitHub 
 - `map.gd`, `blocks/` — procedural world: noise terrain, tiles, chunk load signals. Block types are `Block` resources identified by the `Block.Tile` enum (append-only; the enum value is also the atlas column). Blocks are registered in `Blocks` (`Blocks.all()`/`by_tile()`).
   - `player.gd`, `projectile.gd`, `health.gd` — gameplay
   - `inventory/` (`item_container.gd`, `item_stack.gd`), `equipment.gd` — item storage
-  - `items/` — `item.gd`, `weapon.gd` (`pistol`/`rifle`/`launcher` are `.tres` data, no subclasses); `equipment/equippable.gd`; `items.gd` — registry that scans `items/` + `equipment/` for `.tres` (`Items.all()`, `by_name()`)
+  - `items/` — `item.gd`, `weapon.gd` (`pistol`/`rifle`/`launcher` are `.tres` data, no subclasses); `equipment/equippable.gd`
   - `chests/` — `chests.gd`, `chest.gd` (colored rectangle), `loot_table.gd`, `loot_entry.gd`: seeded, chunk-loaded chests
   - `effects/` — `effect.gd`, `effect_set.gd`, `stats.gd`: stat/damage system
   - `ui/` — `hotbar`, `item_slot`, `inventory_panel`, `equipment_panel`, `chest_panel`, `health_bar`
