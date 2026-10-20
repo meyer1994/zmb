@@ -1,6 +1,10 @@
 # trr
 
-A small Terraria-like 2D game made with Godot 4.
+A small Terraria-like 2D game made with Godot 4 (GL Compatibility renderer).
+
+## The world
+
+A seed-deterministic, **infinitely wide** column exactly `WORLD_HEIGHT_BLOCKS` (2048) blocks tall. The noise surface hovers around row 512 (`SURFACE_BASE_ROW`); sky and floating islands lie above it, caves and stone below, and the bottom three rows are a sealed, unbreakable `BEDROCK` bed. Terrain streams in 32×32 chunks around the player. Chest placement and loot rolls use a run-stable integer mixer (`Chests._mixed_seed`) — not GDScript's `hash()`, which is salted per process — so the same seed always gives the same world, on any platform, web included.
 
 ## Inventory, equipment and effects
 
@@ -44,6 +48,7 @@ classDiagram
         base_stats() Dictionary
     }
     class Weapon {
+        category: Category
         automatic
         fire_interval
         damage
@@ -51,6 +56,12 @@ classDiagram
         projectile_speed
         projectile_gravity
         projectile_drag
+    }
+    class Category {
+        PISTOL
+        RIFLE
+        LAUNCHER
+        SNIPER
     }
     class Equippable {
         kind: Kind
@@ -98,7 +109,9 @@ classDiagram
     Weapon <|-- Pistol
     Weapon <|-- Rifle
     Weapon <|-- Launcher
+    Weapon <|-- Sniper
     Item o-- Effect : effects
+    Weapon o-- Category : category
     ItemStack --> Item
     ItemContainer o-- ItemStack : carries
     Equipment o-- ItemStack : wears
@@ -122,6 +135,7 @@ flowchart LR
 
 - **Items** are Resources (`.tres`) shared by every copy: weapons live in `items/`, equipment in `equipment/`. Anything that differs per copy belongs on `ItemStack`.
 - **Equippable** items declare a `kind` (`HEAD`, `BODY`, `LEGS`, `ACCESSORY`) and a base `defense`, and `Equipment` only puts them in a matching slot.
+- **Weapons** carry a `category` — `PISTOL`, `RIFLE`, `LAUNCHER` or `SNIPER` — so effects or the HUD can treat whole families uniformly. The starting kit is Pistol, Rifle, Launcher, Sniper; the Sniper (fast, hard-hitting, flat-shot) also drops from island chests.
 - **Effects** change one `Stat` by a `FLAT` amount or a `PERCENT` of the base, on one `Target`:
 
   | Target | Applies to | Stats |
