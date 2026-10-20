@@ -1,7 +1,9 @@
 class_name Effect
 extends Resource
 
-## What the effect changes: the player, every worn piece, or the held item and its shots.
+## Who receives the stat change: the player, every worn piece, or the held item and its shots.
+## Effects are source-agnostic: any worn piece or held weapon can carry an effect aimed at any
+## target, so a chest plate can buff the held weapon and a weapon can buff the player or gear.
 enum Target { PLAYER, WORN, HELD }
 enum Stat { SPEED, DEFENSE, FIRE_RATE, DAMAGE, SPLASH_RADIUS, GRAVITY }
 enum Mode { FLAT, PERCENT }

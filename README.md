@@ -131,6 +131,7 @@ flowchart LR
   | `HELD` | The held item and the shots it fires | `FIRE_RATE`, `SPEED` (projectile), `DAMAGE`, `SPLASH_RADIUS`, `GRAVITY` |
 
 - **Resolving**: final values are `(base + flat) * (1 + percent)`. The player resolves each worn piece's defense first, sums it into its own base, then resolves its `PLAYER` stats and the held weapon's `HELD` stats. Each projectile keeps the held stats from the moment it was fired.
+- **Sources and targets are orthogonal**: an effect lives on one item but can aim at any target. A chest plate can carry a `HELD` effect that buffs whatever weapon is held (e.g. `Iron Chest`: +15% damage while worn), and a weapon can carry a `PLAYER` effect (e.g. `Launcher`: −15% speed while held) or a `WORN` one. *What it buffs* never depends on *what it sits on*.
 - **Validation**: an effect whose stat isn't listed for its target is ignored with a warning, once per effect. A valid effect whose target lacks the stat right now (a damage bonus while holding boots) is skipped silently.
 - **When**: the player rebuilds its `EffectSet` whenever the inventory, equipment or held slot changes. Equipment effects apply only while worn, never while merely held; other items' effects apply only while held.
 
