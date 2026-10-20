@@ -12,6 +12,15 @@ const LOAD_RADIUS := Vector2i(3, 2)
 const UNLOAD_RADIUS := LOAD_RADIUS + Vector2i.ONE
 const CHUNKS_PER_FRAME := 2
 
+## The world is a fixed-height column of these many blocks; its width is virtual, streamed
+## forever around the player. Rows [0, WORLD_HEIGHT_BLOCKS) are the world; above is sky and
+## below the bedrock bed is out-of-bounds.
+const WORLD_HEIGHT_BLOCKS := 2048
+## The noise surface hovers around this row, leaving room for sky/islands above and caves below.
+const SURFACE_BASE_ROW := 512
+## The bottom few rows are a sealed, unbreakable bedrock bed.
+const BEDROCK_ROW := WORLD_HEIGHT_BLOCKS - 3
+
 const SURFACE_AMPLITUDE_ROWS := 12.0
 const SURFACE_FREQUENCY := 0.02
 const CAVE_MIN_DEPTH := 8
@@ -86,7 +95,7 @@ func loaded_chunk_count() -> int:
 
 
 func surface_row(column: int) -> int:
-	return roundi(_surface_noise.get_noise_1d(column) * SURFACE_AMPLITUDE_ROWS)
+	return SURFACE_BASE_ROW + roundi(_surface_noise.get_noise_1d(column) * SURFACE_AMPLITUDE_ROWS)
 
 
 ## Generated block for a cell, ignoring player edits. Null means empty.
@@ -115,7 +124,7 @@ func set_block(cell: Vector2i, block: Block) -> void:
 ## Damages the block in a cell and breaks it once the damage reaches its durability.
 func damage_block(cell: Vector2i, amount: float) -> void:
 	var block := get_block(cell)
-	if not block or is_protected(cell):
+	if not block or block.indestructible or is_protected(cell):
 		return
 	var total: float = _damage.get(cell, 0.0) + amount
 	if total >= block.durability:
@@ -211,6 +220,10 @@ func _unload_chunk(chunk: Vector2i) -> void:
 
 
 func _is_solid(x: int, y: int, surface: int) -> bool:
+	if y < 0 or y >= WORLD_HEIGHT_BLOCKS:
+		return false
+	if y >= BEDROCK_ROW:
+		return true
 	if y >= surface:
 		return y < surface + CAVE_MIN_DEPTH or _cave_noise.get_noise_2d(x, y) < CAVE_THRESHOLD
 	if y <= surface - ISLAND_MIN_HEIGHT:
@@ -225,6 +238,8 @@ func _stone_row(x: int, surface: int) -> int:
 func _pick_block(solid: bool, solid_above: bool, y: int, surface: int, stone_row: int) -> Block:
 	if not solid:
 		return null
+	if y >= BEDROCK_ROW:
+		return Blocks.BEDROCK
 	if y <= surface and not solid_above:
 		return Blocks.GRASS
 	if y >= stone_row:

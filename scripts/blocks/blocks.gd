@@ -8,11 +8,13 @@ extends RefCounted
 const DIRT := preload("res://blocks/dirt.tres")
 const GRASS := preload("res://blocks/grass.tres")
 const STONE := preload("res://blocks/stone.tres")
+const BEDROCK := preload("res://blocks/bedrock.tres")
 
 const BY_TILE := {
 	Block.Tile.DIRT: DIRT,
 	Block.Tile.GRASS: GRASS,
 	Block.Tile.STONE: STONE,
+	Block.Tile.BEDROCK: BEDROCK,
 }
 
 
