@@ -1,4 +1,4 @@
-[gd_scene load_steps=26 format=3]
+[gd_scene load_steps=24 format=3]
 
 [ext_resource type="Script" path="res://scripts/player.gd" id="1_player"]
 [ext_resource type="Script" path="res://scripts/map.gd" id="2_map"]
@@ -12,12 +12,10 @@
 [ext_resource type="Script" path="res://scripts/world.gd" id="10_world"]
 [ext_resource type="Script" path="res://scripts/equipment.gd" id="11_equipment"]
 [ext_resource type="Script" path="res://scripts/equipment/equippable.gd" id="12_equippable"]
-[ext_resource type="Resource" path="res://equipment/iron_helmet.tres" id="13_iron_helmet"]
-[ext_resource type="Resource" path="res://equipment/iron_chainmail.tres" id="14_iron_chainmail"]
-[ext_resource type="Resource" path="res://equipment/iron_greaves.tres" id="15_iron_greaves"]
-[ext_resource type="Resource" path="res://equipment/running_boots.tres" id="16_running_boots"]
-[ext_resource type="Script" path="res://scripts/ui/equipment_panel.gd" id="17_equipment_panel"]
-[ext_resource type="Resource" path="res://equipment/gunpowder_charm.tres" id="18_gunpowder_charm"]
+[ext_resource type="Resource" path="res://equipment/helmet_iron.tres" id="13_helmet_iron"]
+[ext_resource type="Resource" path="res://equipment/chest_iron.tres" id="14_chest_iron"]
+[ext_resource type="Resource" path="res://equipment/pants_iron.tres" id="15_pants_iron"]
+[ext_resource type="Script" path="res://scripts/ui/equipment_panel.gd" id="16_equipment_panel"]
 [ext_resource type="Script" path="res://scripts/chests/chests.gd" id="19_chests"]
 [ext_resource type="Resource" path="res://loot/surface.tres" id="20_surface_loot"]
 [ext_resource type="Resource" path="res://loot/caves.tres" id="21_cave_loot"]
@@ -39,17 +37,12 @@ script = ExtResource("2_map")
 position = Vector2(576, 300)
 collision_layer = 2
 script = ExtResource("1_player")
-starting_items = Array[ExtResource("4_item")]([ExtResource("5_pistol"), ExtResource("6_rifle"), ExtResource("7_launcher"), ExtResource("16_running_boots")])
+starting_items = Array[ExtResource("4_item")]([ExtResource("5_pistol"), ExtResource("6_rifle"), ExtResource("7_launcher")])
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="Player"]
 shape = SubResource("RectangleShape2D_player")
 
-[node name="ColorRect" type="ColorRect" parent="Player"]
-offset_left = -10.0
-offset_top = -21.0
-offset_right = 10.0
-offset_bottom = 21.0
-color = Color(0.95, 0.55, 0.2, 1)
+[node name="Body" type="Sprite2D" parent="Player"]
 
 [node name="HeldSprite" type="Sprite2D" parent="Player"]
 centered = false
@@ -64,7 +57,7 @@ health = NodePath("../Health")
 
 [node name="Equipment" type="Node" parent="Player"]
 script = ExtResource("11_equipment")
-starting_items = Array[ExtResource("12_equippable")]([ExtResource("13_iron_helmet"), ExtResource("14_iron_chainmail"), ExtResource("15_iron_greaves"), ExtResource("18_gunpowder_charm")])
+starting_items = Array[ExtResource("12_equippable")]([ExtResource("13_helmet_iron"), ExtResource("14_chest_iron"), ExtResource("15_pants_iron")])
 
 [node name="Camera2D" type="Camera2D" parent="Player"]
 position_smoothing_enabled = true
@@ -123,7 +116,7 @@ offset_bottom = -8.0
 grow_vertical = 0
 theme_override_constants/separation = 4
 alignment = 2
-script = ExtResource("17_equipment_panel")
+script = ExtResource("16_equipment_panel")
 player = NodePath("../../Player")
 
 [node name="ResetButton" type="Button" parent="UI"]

@@ -31,12 +31,12 @@ var _loaded := {}
 ## Player changes that override the generator, kept while their chunk is unloaded.
 ## Maps a cell to its Block, or null for a removed block.
 var _edits := {}
-var _atlas_column := {}
 ## Damage taken so far by blocks that haven't broken yet.
 var _damage := {}
 var _cracks := Node2D.new()
-## Cells that can't be damaged, such as the blocks chests stand on.
-var protected_cells := {}
+## Cells that can't be damaged, such as the blocks chests stand on. Owned by the map;
+## other systems protect and unprotect through the methods, never the dict directly.
+var _protected := {}
 
 
 func _ready() -> void:
@@ -53,6 +53,7 @@ func generate(world_seed: int) -> void:
 	_loaded.clear()
 	_edits.clear()
 	_damage.clear()
+	_protected.clear()
 	_cracks.queue_redraw()
 
 
@@ -100,7 +101,7 @@ func generated_block_at(cell: Vector2i) -> Block:
 func get_block(cell: Vector2i) -> Block:
 	if get_cell_source_id(cell) == -1:
 		return null
-	return Blocks.ALL[get_cell_atlas_coords(cell).x]
+	return Blocks.by_tile(get_cell_atlas_coords(cell).x)
 
 
 ## Places a block, or removes it when `block` is null. Survives chunk reloads.
@@ -114,7 +115,7 @@ func set_block(cell: Vector2i, block: Block) -> void:
 ## Damages the block in a cell and breaks it once the damage reaches its durability.
 func damage_block(cell: Vector2i, amount: float) -> void:
 	var block := get_block(cell)
-	if not block or protected_cells.has(cell):
+	if not block or is_protected(cell):
 		return
 	var total: float = _damage.get(cell, 0.0) + amount
 	if total >= block.durability:
@@ -128,6 +129,18 @@ func damage_block(cell: Vector2i, amount: float) -> void:
 func get_surface_position(column: int) -> Vector2:
 	var cell := Vector2i(column, surface_row(column))
 	return to_global(map_to_local(cell) - Vector2(0, CELL_SIZE / 2.0))
+
+
+func is_protected(cell: Vector2i) -> bool:
+	return _protected.has(cell)
+
+
+func protect_cell(cell: Vector2i) -> void:
+	_protected[cell] = true
+
+
+func unprotect_cell(cell: Vector2i) -> void:
+	_protected.erase(cell)
 
 
 ## Damages the block at the point, plus every block whose center is within the splash radius.
@@ -154,7 +167,8 @@ func _draw_cracks() -> void:
 
 func _place(cell: Vector2i, block: Block) -> void:
 	if block:
-		set_cell(cell, SOURCE_ID, Vector2i(_atlas_column[block], 0))
+		# The tile id is the block's atlas column.
+		set_cell(cell, SOURCE_ID, Vector2i(int(block.tile), 0))
 	else:
 		erase_cell(cell)
 
@@ -225,11 +239,11 @@ func _setup_noise(noise: FastNoiseLite, noise_seed: int, frequency: float, octav
 
 
 func _build_tile_set() -> TileSet:
-	var image := Image.create_empty(CELL_SIZE * Blocks.ALL.size(), CELL_SIZE, false, Image.FORMAT_RGBA8)
-	for column in Blocks.ALL.size():
-		var block := Blocks.ALL[column]
-		block.paint(image, Vector2i(column * CELL_SIZE, 0), CELL_SIZE)
-		_atlas_column[block] = column
+	# One atlas column per block, at the column of its tile id (see `Blocks`).
+	var blocks := Blocks.all()
+	var image := Image.create_empty(CELL_SIZE * blocks.size(), CELL_SIZE, false, Image.FORMAT_RGBA8)
+	for block in blocks:
+		block.paint(image, Vector2i(int(block.tile) * CELL_SIZE, 0), CELL_SIZE)
 
 	var source := TileSetAtlasSource.new()
 	source.texture = ImageTexture.create_from_image(image)
@@ -245,10 +259,10 @@ func _build_tile_set() -> TileSet:
 	var square := PackedVector2Array([
 		Vector2(-half, -half), Vector2(half, -half), Vector2(half, half), Vector2(-half, half),
 	])
-	for column in Blocks.ALL.size():
-		var tile := Vector2i(column, 0)
-		source.create_tile(tile)
-		var data := source.get_tile_data(tile, 0)
+	for block in blocks:
+		var atlas_pos := Vector2i(int(block.tile), 0)
+		source.create_tile(atlas_pos)
+		var data := source.get_tile_data(atlas_pos, 0)
 		data.add_collision_polygon(0)
 		data.set_collision_polygon_points(0, 0, square)
 	return tiles

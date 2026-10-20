@@ -4,8 +4,9 @@ extends RefCounted
 ## Effect sources are any objects with `get_effects() -> Array[Effect]`; null entries are skipped.
 ## Effect targets resolve their stats with `resolve(target, base_stats())`.
 
-## Invalid effects already reported, so each one warns only once.
-static var _warned := {}
+## Invalid effects reported by this set already, so each one warns only once per build.
+## Not static: a fresh EffectSet re-warns, so a broken resource can't hide forever.
+var _warned := {}
 
 var _by_target := {}
 
@@ -32,7 +33,7 @@ func resolve(target: Effect.Target, base: Dictionary) -> Stats:
 	return Stats.new(base, _by_target.get(target, []))
 
 
-static func _warn_invalid(effect: Effect) -> void:
+func _warn_invalid(effect: Effect) -> void:
 	if _warned.has(effect):
 		return
 	_warned[effect] = true

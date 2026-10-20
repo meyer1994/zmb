@@ -1,15 +1,15 @@
 class_name Item
 extends Resource
 
+## Archetype data shared by every copy of the item. Treat it as immutable at runtime:
+## per-copy state (durability, modifiers, …) belongs on the ItemStack, never here, or a
+## change would leak to every stack, chest and loot roll holding the same item.
+
 @export var display_name := ""
-## Shown in inventory and equipment slots. Without one, a rectangle of icon_color and icon_size is drawn.
-@export var icon: Texture2D
+## No sprites yet: every view is a solid rectangle of this color.
+## The inventory swatch is this rectangle; the hand draws the same rectangle, aimed at the mouse.
 @export var icon_color := Color.WHITE
 @export var icon_size := Vector2(16, 16)
-## Drawn in the player's hand while the item is held.
-@export var held_texture: Texture2D
-## Pixel of held_texture that sits in the player's hand.
-@export var held_grip := Vector2.ZERO
 ## Granted to the player while the item is worn or held.
 @export var effects: Array[Effect] = []
 

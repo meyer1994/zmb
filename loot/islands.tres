@@ -1,39 +1,27 @@
-[gd_resource type="Resource" script_class="LootTable" load_steps=13 format=3]
+[gd_resource type="Resource" script_class="LootTable" load_steps=10 format=3]
 
 [ext_resource type="Script" path="res://scripts/chests/loot_table.gd" id="1_table"]
 [ext_resource type="Script" path="res://scripts/chests/loot_entry.gd" id="2_entry"]
 [ext_resource type="Resource" path="res://items/launcher.tres" id="item_launcher"]
-[ext_resource type="Resource" path="res://equipment/feather_charm.tres" id="item_feather_charm"]
-[ext_resource type="Resource" path="res://equipment/running_boots.tres" id="item_running_boots"]
-[ext_resource type="Resource" path="res://equipment/gunpowder_charm.tres" id="item_gunpowder_charm"]
-[ext_resource type="Resource" path="res://equipment/gold_helmet.tres" id="item_gold_helmet"]
+[ext_resource type="Resource" path="res://equipment/chest_iron.tres" id="item_chest_iron"]
+[ext_resource type="Resource" path="res://equipment/pants_iron.tres" id="item_pants_iron"]
 
 [sub_resource type="Resource" id="Entry_launcher"]
 script = ExtResource("2_entry")
 item = ExtResource("item_launcher")
 weight = 2.0
 
-[sub_resource type="Resource" id="Entry_feather_charm"]
+[sub_resource type="Resource" id="Entry_chest_iron"]
 script = ExtResource("2_entry")
-item = ExtResource("item_feather_charm")
-weight = 3.0
-
-[sub_resource type="Resource" id="Entry_running_boots"]
-script = ExtResource("2_entry")
-item = ExtResource("item_running_boots")
+item = ExtResource("item_chest_iron")
 weight = 2.0
 
-[sub_resource type="Resource" id="Entry_gunpowder_charm"]
+[sub_resource type="Resource" id="Entry_pants_iron"]
 script = ExtResource("2_entry")
-item = ExtResource("item_gunpowder_charm")
+item = ExtResource("item_pants_iron")
 weight = 2.0
-
-[sub_resource type="Resource" id="Entry_gold_helmet"]
-script = ExtResource("2_entry")
-item = ExtResource("item_gold_helmet")
-weight = 1.0
 
 [resource]
 script = ExtResource("1_table")
-entries = Array[ExtResource("2_entry")]([SubResource("Entry_launcher"), SubResource("Entry_feather_charm"), SubResource("Entry_running_boots"), SubResource("Entry_gunpowder_charm"), SubResource("Entry_gold_helmet")])
+entries = Array[ExtResource("2_entry")]([SubResource("Entry_launcher"), SubResource("Entry_chest_iron"), SubResource("Entry_pants_iron")])
 rolls = Vector2i(2, 4)

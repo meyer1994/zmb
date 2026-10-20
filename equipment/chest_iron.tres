@@ -1,0 +1,11 @@
+[gd_resource type="Resource" script_class="Equippable" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/equipment/equippable.gd" id="1_equippable"]
+
+[resource]
+script = ExtResource("1_equippable")
+kind = 1
+display_name = "Iron Chest"
+defense = 3
+icon_color = Color(0.7, 0.72, 0.76, 1)
+icon_size = Vector2(22, 20)

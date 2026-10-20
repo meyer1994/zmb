@@ -4,6 +4,6 @@
 
 [resource]
 script = ExtResource("1_block")
+tile = 0
 display_name = "Dirt"
 fill_color = Color(0.42, 0.33, 0.25, 1)
-edge_color = Color(0.32, 0.25, 0.19, 1)

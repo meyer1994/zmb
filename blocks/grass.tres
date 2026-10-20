@@ -4,8 +4,7 @@
 
 [resource]
 script = ExtResource("1_block")
+tile = 1
 display_name = "Grass"
-fill_color = Color(0.42, 0.33, 0.25, 1)
-edge_color = Color(0.32, 0.25, 0.19, 1)
-top_depth = 5
-top_color = Color(0.36, 0.62, 0.26, 1)
+## The whole tile is green now; the old green top strip is the whole block.
+fill_color = Color(0.36, 0.62, 0.26, 1)

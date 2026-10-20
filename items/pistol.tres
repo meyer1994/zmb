@@ -1,14 +1,18 @@
-[gd_resource type="Resource" script_class="Pistol" load_steps=4 format=3]
+[gd_resource type="Resource" script_class="Weapon" load_steps=2 format=3]
 
-[ext_resource type="Script" path="res://scripts/items/pistol.gd" id="1_pistol"]
-[ext_resource type="Texture2D" path="res://items/pistol_icon.png" id="icon"]
-[ext_resource type="Texture2D" path="res://items/pistol_held.png" id="held"]
+[ext_resource type="Script" path="res://scripts/items/weapon.gd" id="1_weapon"]
 
 [resource]
-script = ExtResource("1_pistol")
+script = ExtResource("1_weapon")
 display_name = "Pistol"
-icon = ExtResource("icon")
-held_texture = ExtResource("held")
-held_grip = Vector2(2, 5)
+automatic = false
+fire_interval = 0.25
+damage = 10.0
+splash_radius = 20.0
+projectile_size = Vector2(10, 5)
+projectile_speed = 750.0
+projectile_gravity = 150.0
+projectile_drag = 0.4
 icon_color = Color(0.85, 0.85, 0.9, 1)
+icon_size = Vector2(16, 10)
 projectile_color = Color(1, 0.9, 0.3, 1)

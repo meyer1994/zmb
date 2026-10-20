@@ -14,6 +14,9 @@ const COYOTE_TIME := 0.1
 const HAND_POSITION := Vector2(0, 2)
 ## How far from the hand, along the aim, the held item's grip sits.
 const HOLD_DISTANCE := 8.0
+## The plain rectangle that stands in for the player body; matches the collision shape.
+const BODY_SIZE := Vector2(20, 42)
+const BODY_COLOR := Color(0.85, 0.8, 0.75)
 const INVENTORY_SIZE := 40
 ## The first inventory slots double as the hotbar.
 const HOTBAR_SIZE := 10
@@ -26,7 +29,10 @@ const HOTBAR_KEYS: Array[Key] = [KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7
 @onready var health: Health = $Health
 @onready var camera: Camera2D = $Camera2D
 @onready var equipment: Equipment = $Equipment
+@onready var body_sprite: Sprite2D = $Body
 @onready var held_sprite: Sprite2D = $HeldSprite
+## 1x1 white texture, stretched and tinted to draw rectangles as colors.
+var _swatch := _swatch_texture()
 var inventory := ItemContainer.new(INVENTORY_SIZE)
 var fire_cooldown := 0.0
 var coyote_timer := 0.0
@@ -40,6 +46,10 @@ var held_stats: Stats
 
 
 func _ready() -> void:
+	body_sprite.texture = _swatch
+	body_sprite.modulate = BODY_COLOR
+	body_sprite.scale = BODY_SIZE
+	held_sprite.centered = true
 	for index in mini(starting_items.size(), INVENTORY_SIZE):
 		if starting_items[index]:
 			inventory.slots[index] = ItemStack.new(starting_items[index])
@@ -53,18 +63,11 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
-	var stack := held_stack()
-	if not stack or not held_sprite.texture:
-		return
 	var aim := _aim_direction()
-	var aiming_left := aim.x < 0.0
-	var grip := stack.item.held_grip
-	if aiming_left:
-		grip.y = held_sprite.texture.get_height() - grip.y
+	if not held_sprite.visible:
+		return
 	held_sprite.position = HAND_POSITION + aim * HOLD_DISTANCE
 	held_sprite.rotation = aim.angle()
-	held_sprite.flip_v = aiming_left
-	held_sprite.offset = -grip
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -134,7 +137,19 @@ func _refresh_effects() -> void:
 
 func _refresh_held_sprite() -> void:
 	var stack := held_stack()
-	held_sprite.texture = stack.item.held_texture if stack else null
+	if stack:
+		held_sprite.texture = _swatch
+		held_sprite.modulate = stack.item.icon_color
+		held_sprite.scale = stack.item.icon_size
+		held_sprite.visible = true
+	else:
+		held_sprite.visible = false
+
+
+static func _swatch_texture() -> ImageTexture:
+	var image := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+	image.fill(Color.WHITE)
+	return ImageTexture.create_from_image(image)
 
 
 func _physics_process(delta: float) -> void:
@@ -201,11 +216,11 @@ func _aim_direction() -> Vector2:
 	return aim if aim != Vector2.ZERO else Vector2.RIGHT
 
 
-## Shots leave from the tip of the held sprite, or a fixed distance away without one.
+## Shots leave from the tip of the held rectangle, or a fixed distance away while empty-handed.
 func _muzzle_position(aim: Vector2) -> Vector2:
-	if not held_sprite.texture:
+	if not held_sprite.visible:
 		return position + aim * PROJECTILE_SPAWN_OFFSET
-	var reach := held_sprite.texture.get_width() - held_stack().item.held_grip.x
+	var reach := held_sprite.scale.x * 0.5
 	return position + held_sprite.position + aim * reach
 
 

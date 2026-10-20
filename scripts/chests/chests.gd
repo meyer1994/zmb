@@ -40,7 +40,7 @@ func reset(new_seed: int) -> void:
 	close()
 	world_seed = new_seed
 	for chest: Chest in _by_cell.values():
-		map.protected_cells.erase(chest.cell + Vector2i.DOWN)
+		map.unprotect_cell(chest.cell + Vector2i.DOWN)
 		chest.queue_free()
 	_by_chunk.clear()
 	_by_cell.clear()
@@ -147,7 +147,7 @@ func _spawn(chunk: Vector2i, cell: Vector2i) -> void:
 	add_child(chest)
 	_by_chunk[chunk] = chest
 	_by_cell[cell] = chest
-	map.protected_cells[cell + Vector2i.DOWN] = true
+	map.protect_cell(cell + Vector2i.DOWN)
 
 
 func _on_chunk_unloaded(chunk: Vector2i) -> void:
@@ -158,7 +158,7 @@ func _on_chunk_unloaded(chunk: Vector2i) -> void:
 		close()
 	_by_chunk.erase(chunk)
 	_by_cell.erase(chest.cell)
-	map.protected_cells.erase(chest.cell + Vector2i.DOWN)
+	map.unprotect_cell(chest.cell + Vector2i.DOWN)
 	chest.queue_free()
 
 

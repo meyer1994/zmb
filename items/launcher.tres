@@ -1,9 +1,7 @@
-[gd_resource type="Resource" script_class="Launcher" load_steps=6 format=3]
+[gd_resource type="Resource" script_class="Weapon" load_steps=4 format=3]
 
-[ext_resource type="Script" path="res://scripts/items/launcher.gd" id="1_launcher"]
+[ext_resource type="Script" path="res://scripts/items/weapon.gd" id="1_weapon"]
 [ext_resource type="Script" path="res://scripts/effects/effect.gd" id="2_effect"]
-[ext_resource type="Texture2D" path="res://items/launcher_icon.png" id="icon"]
-[ext_resource type="Texture2D" path="res://items/launcher_held.png" id="held"]
 
 [sub_resource type="Resource" id="Resource_heavy"]
 script = ExtResource("2_effect")
@@ -12,11 +10,17 @@ mode = 1
 value = -0.15
 
 [resource]
-script = ExtResource("1_launcher")
+script = ExtResource("1_weapon")
 display_name = "Launcher"
-icon = ExtResource("icon")
-held_texture = ExtResource("held")
-held_grip = Vector2(8, 7)
+automatic = false
+fire_interval = 0.8
+damage = 40.0
+splash_radius = 48.0
+projectile_size = Vector2(10, 10)
+projectile_speed = 550.0
+projectile_gravity = 500.0
+projectile_drag = 0.7
 icon_color = Color(1, 0.35, 0.25, 1)
+icon_size = Vector2(28, 12)
 projectile_color = Color(1, 0.35, 0.25, 1)
 effects = Array[ExtResource("2_effect")]([SubResource("Resource_heavy")])

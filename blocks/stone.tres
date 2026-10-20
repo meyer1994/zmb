@@ -4,7 +4,7 @@
 
 [resource]
 script = ExtResource("1_block")
+tile = 2
 display_name = "Stone"
 durability = 30.0
 fill_color = Color(0.5, 0.5, 0.52, 1)
-edge_color = Color(0.38, 0.38, 0.4, 1)
