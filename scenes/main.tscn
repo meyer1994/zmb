@@ -1,4 +1,4 @@
-[gd_scene load_steps=24 format=3]
+[gd_scene load_steps=25 format=3]
 
 [ext_resource type="Script" path="res://scripts/player.gd" id="1_player"]
 [ext_resource type="Script" path="res://scripts/map.gd" id="2_map"]
@@ -7,6 +7,7 @@
 [ext_resource type="Resource" path="res://items/pistol.tres" id="5_pistol"]
 [ext_resource type="Resource" path="res://items/rifle.tres" id="6_rifle"]
 [ext_resource type="Resource" path="res://items/launcher.tres" id="7_launcher"]
+[ext_resource type="Resource" path="res://items/sniper.tres" id="25_sniper"]
 [ext_resource type="Script" path="res://scripts/health.gd" id="8_health"]
 [ext_resource type="Script" path="res://scripts/ui/health_bar.gd" id="9_health_bar"]
 [ext_resource type="Script" path="res://scripts/world.gd" id="10_world"]
@@ -37,7 +38,7 @@ script = ExtResource("2_map")
 position = Vector2(576, 300)
 collision_layer = 2
 script = ExtResource("1_player")
-starting_items = Array[ExtResource("4_item")]([ExtResource("5_pistol"), ExtResource("6_rifle"), ExtResource("7_launcher")])
+starting_items = Array[ExtResource("4_item")]([ExtResource("5_pistol"), ExtResource("6_rifle"), ExtResource("7_launcher"), ExtResource("25_sniper")])
 
 [node name="CollisionShape2D" type="CollisionShape2D" parent="Player"]
 shape = SubResource("RectangleShape2D_player")

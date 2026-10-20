@@ -1,0 +1,19 @@
+[gd_resource type="Resource" script_class="Weapon" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/items/weapon.gd" id="1_weapon"]
+
+[resource]
+script = ExtResource("1_weapon")
+display_name = "Sniper"
+category = 3
+automatic = false
+fire_interval = 0.6
+damage = 45.0
+splash_radius = 0.0
+projectile_size = Vector2(22, 3)
+projectile_speed = 1800.0
+projectile_gravity = 25.0
+projectile_drag = 0.1
+icon_color = Color(0.35, 0.8, 0.5, 1)
+icon_size = Vector2(36, 4)
+projectile_color = Color(0.7, 1, 0.8, 1)
