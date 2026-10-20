@@ -120,13 +120,37 @@ alignment = 2
 script = ExtResource("16_equipment_panel")
 player = NodePath("../../Player")
 
+[node name="SaveButton" type="Button" parent="UI"]
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -240.0
+offset_top = 8.0
+offset_right = -176.0
+offset_bottom = 40.0
+grow_horizontal = 0
+focus_mode = 0
+text = "Save"
+
+[node name="LoadButton" type="Button" parent="UI"]
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -176.0
+offset_top = 8.0
+offset_right = -112.0
+offset_bottom = 40.0
+grow_horizontal = 0
+focus_mode = 0
+text = "Load"
+
 [node name="ResetButton" type="Button" parent="UI"]
 anchors_preset = 1
 anchor_left = 1.0
 anchor_right = 1.0
-offset_left = -72.0
+offset_left = -112.0
 offset_top = 8.0
-offset_right = -8.0
+offset_right = -48.0
 offset_bottom = 40.0
 grow_horizontal = 0
 focus_mode = 0
@@ -150,3 +174,5 @@ horizontal_alignment = 2
 vertical_alignment = 2
 
 [connection signal="pressed" from="UI/ResetButton" to="." method="regenerate"]
+[connection signal="pressed" from="UI/SaveButton" to="." method="save_game"]
+[connection signal="pressed" from="UI/LoadButton" to="." method="load_game"]

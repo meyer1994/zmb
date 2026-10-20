@@ -153,3 +153,9 @@ flowchart LR
 - **Placement**: `Chests` listens to the map's chunk signals. Each chunk has a 30% chance of a chest on an empty generated cell with solid ground under it. The block under a chest is protected from damage.
 - **Loot**: a `LootTable` lists weighted `LootEntry`s and how many items to roll. Contents are rolled the first time a chest is opened and remembered from then on, like dug blocks.
 - **Using a chest**: right-click a chest within reach (5 tiles) to open it; right-clicking anywhere else still wears the held item. The inventory grid and the chest's slots appear under the hotbar. Clicking an inventory or hotbar slot stores that stack in the chest; clicking a chest slot takes it. A chest closes when right-clicked again, when the inventory is closed, or when you walk away.
+
+## Save / Load
+
+`Save` / `Load` buttons (top right, next to Reset) write and read `user://trr_save.dat` using the **seed + delta-list** pattern: the `world_seed` regenerates every untouched block, and the save only stores what actually changed — dug/placed blocks and partial damage (`Map`), opened chests' contents by cell (`Chests`), and the player (position, health, inventory/equipment stacks serialized as `[item_resource_path, count]`). Items are shared `.tres` resources, so a stack is just a path + a count; stacks whose item file was removed load as empty slots. The file is compressed and forward-compatible (new fields use `.get(key, default)`; newer-version saves are ignored with a warning).
+
+Chest placement and loot rolls are seeded by a run-stable integer mixer (not Godot's `hash()`, which carries a per-process salt), so the same seed always places and fills the same chests — which is also what lets stored chest contents find their chests after a reload.

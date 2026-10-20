@@ -205,6 +205,41 @@ func respawn() -> void:
 	camera.reset_smoothing()
 
 
+## The player's part of a save: position, health and every stack, as data (no nodes, no refs).
+func serialize_state() -> Dictionary:
+	var inventory_slots: Array = []
+	for stack in inventory.slots:
+		inventory_slots.append(stack.to_save() if stack else null)
+	var equipment_slots: Array = []
+	for stack in equipment.slots:
+		equipment_slots.append(stack.to_save() if stack else null)
+	return {
+		"position": position,
+		"health": health.current,
+		"held_index": held_index,
+		"inventory": inventory_slots,
+		"equipment": equipment_slots,
+	}
+
+
+## Reinstates a saved state after the world is loaded. Missing fields keep their current values.
+func restore_state(data: Dictionary) -> void:
+	position = data.get("position", position)
+	held_index = clampi(data.get("held_index", held_index), 0, HOTBAR_SIZE - 1)
+	_restore_slots(inventory.slots, data.get("inventory", []))
+	_restore_slots(equipment.slots, data.get("equipment", []))
+	health.load_current(int(data.get("health", health.max_health)))
+	inventory.changed.emit()
+	equipment.changed.emit()
+	held_changed.emit()
+	_refresh_effects()
+
+
+static func _restore_slots(slots: Array, saved: Array) -> void:
+	for i in mini(slots.size(), saved.size()):
+		slots[i] = ItemStack.from_save(saved[i]) if saved[i] is Array else null
+
+
 func _is_trigger_pulled(weapon: Weapon) -> bool:
 	if get_viewport().gui_get_hovered_control() != null:
 		return false

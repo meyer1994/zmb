@@ -24,6 +24,12 @@ func take_damage(amount: int) -> void:
 		died.emit()
 
 
+## Restores a saved current value without treating it as damage or healing.
+func load_current(value: int) -> void:
+	current = clampi(value, 0, max_health)
+	changed.emit(current, max_health)
+
+
 func heal(amount: int) -> void:
 	if amount <= 0:
 		return

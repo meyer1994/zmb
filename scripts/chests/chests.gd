@@ -56,7 +56,7 @@ func contents(chest: Chest) -> ItemContainer:
 	if not _contents.has(chest.cell):
 		var container := ItemContainer.new(SLOT_COUNT)
 		var rng := RandomNumberGenerator.new()
-		rng.seed = hash([world_seed, chest.cell, "loot"])
+		rng.seed = _mixed_seed(world_seed, chest.cell.x, chest.cell.y, 2)
 		for stack in _loot_table(chest.band).roll(rng):
 			container.add(stack)
 		_contents[chest.cell] = container
@@ -119,7 +119,7 @@ func _in_reach(chest: Chest) -> bool:
 
 func _on_chunk_loaded(chunk: Vector2i) -> void:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash([world_seed, chunk])
+	rng.seed = _mixed_seed(world_seed, chunk.x, chunk.y, 1)
 	if rng.randf() >= CHANCE_PER_CHUNK:
 		return
 	var origin := chunk * Map.CHUNK_SIZE
@@ -160,6 +160,50 @@ func _on_chunk_unloaded(chunk: Vector2i) -> void:
 	_by_cell.erase(chest.cell)
 	map.unprotect_cell(chest.cell + Vector2i.DOWN)
 	chest.queue_free()
+
+
+## Saved contents of every chest the player has opened or put items in, for saving. Unopened
+## chests roll again with their stable seed, so only touched ones need storing.
+func serialize_contents() -> Dictionary:
+	var cells := PackedInt32Array()
+	var contents: Array = []
+	for cell: Vector2i in _contents:
+		cells.append(cell.x)
+		cells.append(cell.y)
+		var slots: Array = []
+		for stack: ItemStack in _contents[cell].slots:
+			slots.append(stack.to_save() if stack else null)
+		contents.append(slots)
+	return {"cells": cells, "contents": contents}
+
+
+## Clears current contents and reinstates the saved ones, before chests re-place.
+## Chests that never made it here just roll their loot fresh when first opened.
+func restore_contents(data: Dictionary) -> void:
+	_contents.clear()
+	var cells: PackedInt32Array = data.get("cells", PackedInt32Array())
+	var contents: Array = data.get("contents", [])
+	for i in mini(cells.size() / 2, contents.size()):
+		var container := ItemContainer.new(SLOT_COUNT)
+		var saved_slots: Array = contents[i]
+		for j in mini(container.slots.size(), saved_slots.size()):
+			var entry: Variant = saved_slots[j]
+			container.slots[j] = ItemStack.from_save(entry) if entry is Array else null
+		_contents[Vector2i(cells[i * 2], cells[i * 2 + 1])] = container
+
+
+## Deterministic, run-stable integer mixer. GDScript's hash() of arrays/strings carries a
+## per-process salt, so it can't seed worlds or chests: "same seed" must mean the same world
+## across runs, or saves can't find the chests they stored. All arithmetic is masked to 32
+## bits so it gives the same result on every platform, web included. (There is no uint() in
+## GDScript and no PackedVector2iArray, hence the masks and interleaved arrays.)
+static func _mixed_seed(base: int, a: int, b: int, salt: int) -> int:
+	var h: int = (base + salt * 0x9E3779B9) & 0xFFFFFFFF
+	var ax: int = (a * 0x85EBCA77) & 0xFFFFFFFF
+	var bx: int = (b * 0x165667B1) & 0xFFFFFFFF
+	h = ((h ^ ax) * 0x27D4EB2F) & 0xFFFFFFFF
+	h = ((h ^ bx) * 0x9E3779B9) & 0xFFFFFFFF
+	return (h ^ (h >> 13)) & 0xFFFFFFFF
 
 
 func _band_at(cell: Vector2i) -> Chest.Band:

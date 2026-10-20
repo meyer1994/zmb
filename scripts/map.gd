@@ -164,6 +164,52 @@ func damage_area(world_point: Vector2, splash_radius: float, amount: float) -> v
 				damage_block(cell, amount)
 
 
+## Snapshot of every player change, for saving. Removed cells carry tile -1. The generated
+## terrain itself is never saved: it comes back from the world seed alone.
+## Snapshot of every player change, for saving. Removed cells carry tile -1, cell coords are
+## stored interleaved as (x, y) pairs. The generated terrain itself is never saved: it comes
+## back from the world seed alone.
+func serialize_edits() -> Dictionary:
+	var cells := PackedInt32Array()
+	var tiles := PackedInt32Array()
+	for cell: Vector2i in _edits:
+		var block: Block = _edits[cell]
+		cells.append(cell.x)
+		cells.append(cell.y)
+		tiles.append(int(block.tile) if block else -1)
+	return {"cells": cells, "tiles": tiles}
+
+
+## Snapshot of the damage taken by blocks that haven't broken, for saving.
+func serialize_damage() -> Dictionary:
+	var cells := PackedInt32Array()
+	var amounts := PackedFloat32Array()
+	for cell: Vector2i in _damage:
+		cells.append(cell.x)
+		cells.append(cell.y)
+		amounts.append(_damage[cell])
+	return {"cells": cells, "amounts": amounts}
+
+
+## Clears current edits and reinstates the saved ones, so unloaded chunks rebuild them later.
+func restore_edits(data: Dictionary) -> void:
+	_edits.clear()
+	var cells: PackedInt32Array = data.get("cells", PackedInt32Array())
+	var tiles: PackedInt32Array = data.get("tiles", PackedInt32Array())
+	for i in mini(cells.size() / 2, tiles.size()):
+		_edits[Vector2i(cells[i * 2], cells[i * 2 + 1])] = Blocks.by_tile(tiles[i]) if tiles[i] >= 0 else null
+
+
+## Clears current damage and reinstates the saved cracks.
+func restore_damage(data: Dictionary) -> void:
+	_damage.clear()
+	var cells: PackedInt32Array = data.get("cells", PackedInt32Array())
+	var amounts: PackedFloat32Array = data.get("amounts", PackedFloat32Array())
+	for i in mini(cells.size() / 2, amounts.size()):
+		_damage[Vector2i(cells[i * 2], cells[i * 2 + 1])] = amounts[i]
+	_cracks.queue_redraw()
+
+
 func _draw_cracks() -> void:
 	var size := Vector2(CELL_SIZE, CELL_SIZE)
 	for cell: Vector2i in _damage:
