@@ -1,6 +1,10 @@
 class_name Weapon
 extends Item
 
+## The weapon's family; lets effects or HUD treat whole kinds uniformly (e.g. "+rifle damage").
+enum Category { PISTOL, RIFLE, LAUNCHER, SNIPER }
+
+@export var category := Category.PISTOL
 @export var automatic := false
 @export var fire_interval := 0.25
 @export var damage := 10.0

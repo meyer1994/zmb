@@ -12,6 +12,7 @@ value = -0.15
 [resource]
 script = ExtResource("1_weapon")
 display_name = "Launcher"
+category = 2
 automatic = false
 fire_interval = 0.8
 damage = 40.0

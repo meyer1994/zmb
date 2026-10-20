@@ -5,6 +5,7 @@
 [resource]
 script = ExtResource("1_weapon")
 display_name = "Pistol"
+category = 0
 automatic = false
 fire_interval = 0.25
 damage = 10.0

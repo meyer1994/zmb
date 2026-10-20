@@ -5,6 +5,7 @@
 [resource]
 script = ExtResource("1_weapon")
 display_name = "Rifle"
+category = 1
 automatic = true
 fire_interval = 0.08
 damage = 4.0
