@@ -1,9 +1,0 @@
-[gd_resource type="Resource" script_class="Block" load_steps=2 format=3]
-
-[ext_resource type="Script" path="res://scripts/blocks/block.gd" id="1_block"]
-
-[resource]
-script = ExtResource("1_block")
-tile = 0
-display_name = "Dirt"
-fill_color = Color(0.42, 0.33, 0.25, 1)

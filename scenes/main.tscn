@@ -1,178 +1,21 @@
-[gd_scene load_steps=25 format=3]
+[gd_scene format=3]
 
-[ext_resource type="Script" path="res://scripts/player.gd" id="1_player"]
-[ext_resource type="Script" path="res://scripts/map.gd" id="2_map"]
-[ext_resource type="Script" path="res://scripts/ui/hotbar.gd" id="3_hotbar"]
-[ext_resource type="Script" path="res://scripts/items/item.gd" id="4_item"]
-[ext_resource type="Resource" path="res://items/pistol.tres" id="5_pistol"]
-[ext_resource type="Resource" path="res://items/rifle.tres" id="6_rifle"]
-[ext_resource type="Resource" path="res://items/launcher.tres" id="7_launcher"]
-[ext_resource type="Resource" path="res://items/sniper.tres" id="25_sniper"]
-[ext_resource type="Script" path="res://scripts/health.gd" id="8_health"]
-[ext_resource type="Script" path="res://scripts/ui/health_bar.gd" id="9_health_bar"]
-[ext_resource type="Script" path="res://scripts/world.gd" id="10_world"]
-[ext_resource type="Script" path="res://scripts/equipment.gd" id="11_equipment"]
-[ext_resource type="Script" path="res://scripts/equipment/equippable.gd" id="12_equippable"]
-[ext_resource type="Resource" path="res://equipment/helmet_iron.tres" id="13_helmet_iron"]
-[ext_resource type="Resource" path="res://equipment/chest_iron.tres" id="14_chest_iron"]
-[ext_resource type="Resource" path="res://equipment/pants_iron.tres" id="15_pants_iron"]
-[ext_resource type="Script" path="res://scripts/ui/equipment_panel.gd" id="16_equipment_panel"]
-[ext_resource type="Script" path="res://scripts/chests/chests.gd" id="19_chests"]
-[ext_resource type="Resource" path="res://loot/surface.tres" id="20_surface_loot"]
-[ext_resource type="Resource" path="res://loot/caves.tres" id="21_cave_loot"]
-[ext_resource type="Resource" path="res://loot/islands.tres" id="22_island_loot"]
-[ext_resource type="Script" path="res://scripts/ui/inventory_panel.gd" id="23_inventory_panel"]
-[ext_resource type="Script" path="res://scripts/ui/chest_panel.gd" id="24_chest_panel"]
-
-[sub_resource type="RectangleShape2D" id="RectangleShape2D_player"]
-size = Vector2(20, 42)
-
-[node name="Main" type="Node2D"]
-script = ExtResource("10_world")
-
-[node name="Map" type="TileMapLayer" parent="."]
-texture_filter = 1
-script = ExtResource("2_map")
-
-[node name="Player" type="CharacterBody2D" parent="."]
-position = Vector2(576, 300)
-collision_layer = 2
-script = ExtResource("1_player")
-starting_items = Array[ExtResource("4_item")]([ExtResource("5_pistol"), ExtResource("6_rifle"), ExtResource("7_launcher"), ExtResource("25_sniper")])
-
-[node name="CollisionShape2D" type="CollisionShape2D" parent="Player"]
-shape = SubResource("RectangleShape2D_player")
-
-[node name="Body" type="Sprite2D" parent="Player"]
-
-[node name="HeldSprite" type="Sprite2D" parent="Player"]
-centered = false
-
-[node name="Health" type="Node" parent="Player"]
-script = ExtResource("8_health")
-
-[node name="HealthBar" type="Node2D" parent="Player" node_paths=PackedStringArray("health")]
-position = Vector2(0, 26)
-script = ExtResource("9_health_bar")
-health = NodePath("../Health")
-
-[node name="Equipment" type="Node" parent="Player"]
-script = ExtResource("11_equipment")
-starting_items = Array[ExtResource("12_equippable")]([ExtResource("13_helmet_iron"), ExtResource("14_chest_iron"), ExtResource("15_pants_iron")])
-
-[node name="Camera2D" type="Camera2D" parent="Player"]
-position_smoothing_enabled = true
-position_smoothing_speed = 8.0
-
-[node name="Chests" type="Node2D" parent="." node_paths=PackedStringArray("map", "player")]
-z_index = -1
-script = ExtResource("19_chests")
-map = NodePath("../Map")
-player = NodePath("../Player")
-surface_loot = ExtResource("20_surface_loot")
-cave_loot = ExtResource("21_cave_loot")
-island_loot = ExtResource("22_island_loot")
-
-[node name="UI" type="CanvasLayer" parent="."]
-
-[node name="Hotbar" type="HBoxContainer" parent="UI" node_paths=PackedStringArray("player", "chests")]
-offset_left = 8.0
-offset_top = 8.0
-offset_right = 444.0
-offset_bottom = 48.0
-theme_override_constants/separation = 4
-script = ExtResource("3_hotbar")
-player = NodePath("../../Player")
-chests = NodePath("../../Chests")
-
-[node name="InventoryPanel" type="GridContainer" parent="UI" node_paths=PackedStringArray("player", "chests")]
-offset_left = 8.0
-offset_top = 52.0
-offset_right = 444.0
-offset_bottom = 180.0
-theme_override_constants/h_separation = 4
-theme_override_constants/v_separation = 4
-script = ExtResource("23_inventory_panel")
-player = NodePath("../../Player")
-chests = NodePath("../../Chests")
-
-[node name="ChestPanel" type="GridContainer" parent="UI" node_paths=PackedStringArray("chests")]
-offset_left = 8.0
-offset_top = 192.0
-offset_right = 444.0
-offset_bottom = 276.0
-theme_override_constants/h_separation = 4
-theme_override_constants/v_separation = 4
-script = ExtResource("24_chest_panel")
-chests = NodePath("../../Chests")
-
-[node name="EquipmentPanel" type="VBoxContainer" parent="UI" node_paths=PackedStringArray("player")]
-anchors_preset = 2
-anchor_top = 1.0
-anchor_bottom = 1.0
-offset_left = 8.0
-offset_top = -248.0
-offset_right = 48.0
-offset_bottom = -8.0
-grow_vertical = 0
-theme_override_constants/separation = 4
-alignment = 2
-script = ExtResource("16_equipment_panel")
-player = NodePath("../../Player")
-
-[node name="SaveButton" type="Button" parent="UI"]
-anchors_preset = 1
-anchor_left = 1.0
-anchor_right = 1.0
-offset_left = -240.0
-offset_top = 8.0
-offset_right = -176.0
-offset_bottom = 40.0
-grow_horizontal = 0
-focus_mode = 0
-text = "Save"
-
-[node name="LoadButton" type="Button" parent="UI"]
-anchors_preset = 1
-anchor_left = 1.0
-anchor_right = 1.0
-offset_left = -176.0
-offset_top = 8.0
-offset_right = -112.0
-offset_bottom = 40.0
-grow_horizontal = 0
-focus_mode = 0
-text = "Load"
-
-[node name="ResetButton" type="Button" parent="UI"]
-anchors_preset = 1
-anchor_left = 1.0
-anchor_right = 1.0
-offset_left = -112.0
-offset_top = 8.0
-offset_right = -48.0
-offset_bottom = 40.0
-grow_horizontal = 0
-focus_mode = 0
-text = "Reset"
-
-[node name="InfoLabel" type="Label" parent="UI"]
-anchors_preset = 3
-anchor_left = 1.0
-anchor_top = 1.0
+[node name="Main" type="Control"]
+layout_mode = 3
+anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = -208.0
-offset_top = -80.0
-offset_right = -8.0
-offset_bottom = -8.0
-grow_horizontal = 0
-grow_vertical = 0
-theme_override_font_sizes/font_size = 12
-text = "Seed: 0"
-horizontal_alignment = 2
-vertical_alignment = 2
+grow_horizontal = 2
+grow_vertical = 2
 
-[connection signal="pressed" from="UI/ResetButton" to="." method="regenerate"]
-[connection signal="pressed" from="UI/SaveButton" to="." method="save_game"]
-[connection signal="pressed" from="UI/LoadButton" to="." method="load_game"]
+[node name="CenterContainer" type="CenterContainer" parent="."]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Label" type="Label" parent="CenterContainer"]
+layout_mode = 2
+text = "Hello, world!"
