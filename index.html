@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#dfe5d4" />
+    <meta name="description" content="A blocky 3D world generated from streamed OpenFreeMap vector tiles." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>Blockworld — live vector world</title>
+  </head>
+  <body>
+    <main class="world-shell">
+      <div id="world" aria-label="Streamed 3D world rendered from OpenFreeMap tiles"></div>
+      <div class="world-fade" aria-hidden="true"></div>
+
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="Blockworld">
+          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span>block<span class="brand-light">world</span></span>
+        </a>
+        <div class="connection"><i class="connection-dot"></i><span id="world-status">CONNECTING TO VECTOR TILES</span></div>
+        <button class="reset-button" id="reset-view" type="button"><span aria-hidden="true">↺</span> Reset view</button>
+      </header>
+
+      <section class="intro-card">
+        <p class="eyebrow"><span></span> LIVE WORLD / 01</p>
+        <h1>Earth,<br /><em>reimagined.</em></h1>
+        <p class="intro-copy">Real building footprints, roads and bridges.<br />Generated into a blocky 3D world from live map tiles.</p>
+        <div class="stream-readout">
+          <span class="readout-label">VECTOR CHUNKS LOADED</span>
+          <strong id="tile-count">0</strong>
+        </div>
+      </section>
+
+      <nav class="location-picker" aria-label="Jump to a city">
+        <span class="picker-label">EXPLORE</span>
+        <button class="location-chip is-active" data-location="san-francisco" type="button">San Francisco</button>
+        <button class="location-chip" data-location="lisbon" type="button">Lisbon</button>
+        <button class="location-chip" data-location="tokyo" type="button">Tokyo</button>
+      </nav>
+
+      <aside class="camera-hud" aria-label="Camera controls and position">
+        <div class="hud-heading"><span>WORLD CAMERA</span><span class="hud-live">STREAMING</span></div>
+        <div class="camera-hint">Drag to pan <b>·</b> Right-drag to orbit <b>·</b> Scroll to zoom</div>
+        <div class="camera-coordinate" id="coordinates">—</div>
+      </aside>
+      <div class="data-credit">VECTOR DATA <span>·</span> <a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OPENFREEMAP</a> / <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OPENSTREETMAP</a></div>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

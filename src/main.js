@@ -1,0 +1,657 @@
+import * as THREE from 'three';
+import { VectorTile } from '@mapbox/vector-tile';
+import { PbfReader } from 'pbf';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import './style.css';
+
+const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+const EARTH_CIRCUMFERENCE = 40075016.68557849;
+const TILE_EXTENT_FALLBACK = 4096;
+const TILE_RADIUS = 2;
+const TILE_CONCURRENCY = 6;
+const BUILDING_PALETTE = ['#d4be96', '#c7b189', '#dfcba5', '#bda77f', '#e0c99c', '#cdbb9d'];
+const ROAD_PALETTE = {
+  motorway: '#d5ad75',
+  primary: '#e4c38d',
+  secondary: '#ead7b1',
+  local: '#f0e5cf',
+  path: '#d7c5a0',
+  bridge: '#ddc292',
+};
+const cities = {
+  'san-francisco': { name: 'San Francisco', lng: -122.405, lat: 37.789, bearing: -28 },
+  lisbon: { name: 'Lisbon', lng: -9.1393, lat: 38.7223, bearing: -24 },
+  tokyo: { name: 'Tokyo', lng: 139.7671, lat: 35.6812, bearing: 24 },
+};
+
+const worldElement = document.querySelector('#world');
+const statusElement = document.querySelector('#world-status');
+const statusDotElement = document.querySelector('.connection-dot');
+const tileCountElement = document.querySelector('#tile-count');
+const coordinatesElement = document.querySelector('#coordinates');
+const locationButtons = [...document.querySelectorAll('.location-chip')];
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#dfe5d4');
+scene.fog = new THREE.Fog('#dfe5d4', 9000, 19000);
+
+const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 1, 50000);
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+worldElement.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight('#fff8e8', '#6e805e', 2.0));
+const sun = new THREE.DirectionalLight('#fff2d8', 2.4);
+sun.position.set(-1800, 3200, -2400);
+scene.add(sun);
+const fill = new THREE.DirectionalLight('#d9e5cb', 0.7);
+fill.position.set(2200, 1000, 1400);
+scene.add(fill);
+
+const materials = {
+  ground: new THREE.MeshStandardMaterial({ color: '#aab88c', roughness: 1, flatShading: true }),
+  grass: new THREE.MeshStandardMaterial({ color: '#adbf8b', roughness: 1, flatShading: true }),
+  park: new THREE.MeshStandardMaterial({ color: '#9eb47b', roughness: 1, flatShading: true }),
+  wood: new THREE.MeshStandardMaterial({ color: '#81986d', roughness: 1, flatShading: true }),
+  pitch: new THREE.MeshStandardMaterial({ color: '#c0bd8d', roughness: 1, flatShading: true }),
+  water: new THREE.MeshStandardMaterial({ color: '#82b5bd', roughness: 0.88, flatShading: true }),
+  building: BUILDING_PALETTE.map((color) => new THREE.MeshStandardMaterial({ color, roughness: 0.94, flatShading: true })),
+  road: Object.fromEntries(Object.entries(ROAD_PALETTE).map(([name, color]) => [
+    name,
+    new THREE.MeshStandardMaterial({ color, roughness: 1, flatShading: true, side: THREE.DoubleSide }),
+  ])),
+};
+
+const tileRoot = new THREE.Group();
+scene.add(tileRoot);
+const tileGroups = new Map();
+const pendingTiles = new Set();
+const queuedTiles = [];
+let desiredTileKeys = new Set();
+let activeTileRequests = 0;
+let tileTemplate = null;
+let sourceTileZoom = 14;
+let worldReady = false;
+let tileErrorCount = 0;
+
+const start = cities['san-francisco'];
+const cameraTarget = { x: longitudeToWorldX(start.lng), z: latitudeToWorldY(start.lat) };
+let azimuth = THREE.MathUtils.degToRad(start.bearing);
+let elevation = THREE.MathUtils.degToRad(52);
+let cameraDistance = 3100;
+let lastCenterTile = '';
+let dragging = null;
+
+function longitudeToWorldX(longitude) {
+  return ((longitude + 180) / 360) * EARTH_CIRCUMFERENCE;
+}
+
+function latitudeToWorldY(latitude) {
+  const clamped = THREE.MathUtils.clamp(latitude, -85.0511, 85.0511);
+  const radians = THREE.MathUtils.degToRad(clamped);
+  return ((1 - Math.asinh(Math.tan(radians)) / Math.PI) / 2) * EARTH_CIRCUMFERENCE;
+}
+
+function worldToLongitude(x) {
+  return (x / EARTH_CIRCUMFERENCE) * 360 - 180;
+}
+
+function worldToLatitude(z) {
+  const normalized = THREE.MathUtils.clamp(z / EARTH_CIRCUMFERENCE, 0, 1);
+  return THREE.MathUtils.radToDeg(Math.atan(Math.sinh(Math.PI * (1 - 2 * normalized))));
+}
+
+function latitudeAtTileY(y, zoom) {
+  const normalizedY = (y + 0.5) / (2 ** zoom);
+  return THREE.MathUtils.radToDeg(Math.atan(Math.sinh(Math.PI * (1 - 2 * normalizedY))));
+}
+
+function updateCamera() {
+  const horizontal = Math.cos(elevation) * cameraDistance;
+  camera.position.set(
+    Math.sin(azimuth) * horizontal,
+    Math.sin(elevation) * cameraDistance,
+    Math.cos(azimuth) * horizontal,
+  );
+  camera.lookAt(0, 0, 0);
+}
+
+function updateTilePositions() {
+  const tileCount = 2 ** sourceTileZoom;
+  for (const record of tileGroups.values()) {
+    record.group.position.set(
+      (record.rawX / tileCount) * EARTH_CIRCUMFERENCE - cameraTarget.x,
+      0,
+      (record.tileY / tileCount) * EARTH_CIRCUMFERENCE - cameraTarget.z,
+    );
+  }
+  // Keep the scene origin near the camera. Tile meshes are positioned relative to it,
+  // so movement stays numerically stable even when exploring distant places.
+  tileRoot.position.set(0, 0, 0);
+}
+
+function setStatus() {
+  const loaded = tileGroups.size;
+  const wanted = desiredTileKeys.size;
+  tileCountElement.textContent = String(loaded).padStart(2, '0');
+  statusDotElement.classList.toggle('is-online', loaded > 0);
+  if (!worldReady) return;
+  if (tileErrorCount && loaded === 0) statusElement.textContent = 'TILE SOURCE UNAVAILABLE';
+  else if (loaded < wanted) statusElement.textContent = `STREAMING ${loaded} / ${wanted} TILES`;
+  else statusElement.textContent = `WORLD ONLINE · ${loaded} TILES`;
+}
+
+function updateReadout() {
+  const longitude = worldToLongitude(cameraTarget.x);
+  const latitude = worldToLatitude(cameraTarget.z);
+  const latHemisphere = latitude >= 0 ? 'N' : 'S';
+  const lonHemisphere = longitude >= 0 ? 'E' : 'W';
+  coordinatesElement.textContent = `${Math.abs(latitude).toFixed(4)}° ${latHemisphere}  /  ${Math.abs(longitude).toFixed(4)}° ${lonHemisphere}`;
+}
+
+function normalizeTileX(x, tileCount) {
+  return ((x % tileCount) + tileCount) % tileCount;
+}
+
+function tileDescriptor(rawX, tileY) {
+  const count = 2 ** sourceTileZoom;
+  const urlX = normalizeTileX(rawX, count);
+  return {
+    rawX,
+    tileY,
+    urlX,
+    key: `${sourceTileZoom}/${rawX}/${tileY}`,
+  };
+}
+
+function updateWantedTiles(force = false) {
+  if (!worldReady) return;
+  const count = 2 ** sourceTileZoom;
+  const centerX = Math.floor((cameraTarget.x / EARTH_CIRCUMFERENCE) * count);
+  const centerY = Math.floor((cameraTarget.z / EARTH_CIRCUMFERENCE) * count);
+  const centerKey = `${centerX}/${centerY}`;
+  if (!force && centerKey === lastCenterTile) return;
+  lastCenterTile = centerKey;
+
+  const wanted = new Map();
+  for (let dy = -TILE_RADIUS; dy <= TILE_RADIUS; dy += 1) {
+    const tileY = centerY + dy;
+    if (tileY < 0 || tileY >= count) continue;
+    for (let dx = -TILE_RADIUS; dx <= TILE_RADIUS; dx += 1) {
+      const descriptor = tileDescriptor(centerX + dx, tileY);
+      wanted.set(descriptor.key, descriptor);
+    }
+  }
+  desiredTileKeys = new Set(wanted.keys());
+  for (let i = queuedTiles.length - 1; i >= 0; i -= 1) {
+    if (!desiredTileKeys.has(queuedTiles[i].key)) queuedTiles.splice(i, 1);
+  }
+
+  for (const [key, record] of tileGroups) {
+    if (!desiredTileKeys.has(key)) {
+      tileRoot.remove(record.group);
+      disposeGroup(record.group);
+      tileGroups.delete(key);
+    }
+  }
+
+  for (const descriptor of wanted.values()) {
+    if (!tileGroups.has(descriptor.key) && !pendingTiles.has(descriptor.key)) {
+      queuedTiles.push(descriptor);
+    }
+  }
+
+  updateTilePositions();
+  setStatus();
+  pumpTileQueue();
+}
+
+function pumpTileQueue() {
+  while (activeTileRequests < TILE_CONCURRENCY && queuedTiles.length) {
+    const descriptor = queuedTiles.shift();
+    if (!desiredTileKeys.has(descriptor.key) || pendingTiles.has(descriptor.key) || tileGroups.has(descriptor.key)) continue;
+    pendingTiles.add(descriptor.key);
+    activeTileRequests += 1;
+    loadTile(descriptor)
+      .catch((error) => {
+        tileErrorCount += 1;
+        console.warn(`Could not load vector tile ${descriptor.key}`, error);
+      })
+      .finally(() => {
+        pendingTiles.delete(descriptor.key);
+        activeTileRequests -= 1;
+        setStatus();
+        pumpTileQueue();
+      });
+  }
+}
+
+async function loadTile(descriptor) {
+  const url = tileTemplate
+    .replace('{z}', String(sourceTileZoom))
+    .replace('{x}', String(descriptor.urlX))
+    .replace('{y}', String(descriptor.tileY));
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!desiredTileKeys.has(descriptor.key)) return;
+  const vectorTile = new VectorTile(new PbfReader(bytes));
+  const group = buildTile(vectorTile, descriptor);
+  if (!desiredTileKeys.has(descriptor.key)) {
+    disposeGroup(group);
+    return;
+  }
+  const record = { group, rawX: descriptor.rawX, tileY: descriptor.tileY };
+  tileGroups.set(descriptor.key, record);
+  tileRoot.add(group);
+  updateTilePositions();
+  setStatus();
+}
+
+function signedArea(ring) {
+  let area = 0;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+    area += ring[j].x * ring[i].y - ring[i].x * ring[j].y;
+  }
+  return area / 2;
+}
+
+function splitPolygonRings(rings) {
+  const polygons = [];
+  let current = null;
+  for (const ring of rings) {
+    if (!ring || ring.length < 3) continue;
+    // OpenMapTiles exterior rings have positive signed area in tile coordinates;
+    // interior rings are negative and follow their owning exterior ring.
+    if (signedArea(ring) > 0 || !current) {
+      current = { outer: ring, holes: [] };
+      polygons.push(current);
+    } else {
+      current.holes.push(ring);
+    }
+  }
+  return polygons;
+}
+
+function ringToShapePoints(ring, unitsPerPoint) {
+  const points = ring.map((point) => new THREE.Vector2(point.x * unitsPerPoint, -point.y * unitsPerPoint));
+  if (points.length > 1 && points[0].distanceToSquared(points[points.length - 1]) < 1e-8) points.pop();
+  return points;
+}
+
+function createShape(polygon, unitsPerPoint) {
+  let outer = ringToShapePoints(polygon.outer, unitsPerPoint);
+  if (outer.length < 3) return null;
+  if (!THREE.ShapeUtils.isClockWise(outer)) outer = outer.reverse();
+  const shape = new THREE.Shape();
+  shape.moveTo(outer[0].x, outer[0].y);
+  for (let i = 1; i < outer.length; i += 1) shape.lineTo(outer[i].x, outer[i].y);
+  shape.closePath();
+
+  for (const sourceHole of polygon.holes) {
+    let hole = ringToShapePoints(sourceHole, unitsPerPoint);
+    if (hole.length < 3) continue;
+    if (THREE.ShapeUtils.isClockWise(hole)) hole = hole.reverse();
+    const path = new THREE.Path();
+    path.moveTo(hole[0].x, hole[0].y);
+    for (let i = 1; i < hole.length; i += 1) path.lineTo(hole[i].x, hole[i].y);
+    path.closePath();
+    shape.holes.push(path);
+  }
+  return shape;
+}
+
+function polygonGeometries(rings, unitsPerPoint, height = 0, extruded = false) {
+  const geometries = [];
+  for (const polygon of splitPolygonRings(rings)) {
+    const shape = createShape(polygon, unitsPerPoint);
+    if (!shape) continue;
+    const geometry = extruded
+      ? new THREE.ExtrudeGeometry(shape, { depth: Math.max(height, 0.1), bevelEnabled: false, curveSegments: 1 })
+      : new THREE.ShapeGeometry(shape);
+    geometry.rotateX(-Math.PI / 2);
+    geometries.push(geometry);
+  }
+  return geometries;
+}
+
+function addBucket(buckets, name, geometry) {
+  if (!geometry || geometry.getAttribute('position').count === 0) {
+    geometry?.dispose();
+    return;
+  }
+  if (!buckets.has(name)) buckets.set(name, []);
+  buckets.get(name).push(geometry);
+}
+
+function mergeBuckets(group, buckets, materialMap, verticalOffset = 0) {
+  for (const [name, geometries] of buckets) {
+    if (!geometries.length) continue;
+    const merged = geometries.length === 1 ? geometries[0] : mergeGeometries(geometries, false);
+    for (const geometry of geometries) if (geometry !== merged) geometry.dispose();
+    if (!merged) continue;
+    if (verticalOffset !== 0) merged.translate(0, verticalOffset, 0);
+    merged.computeBoundingSphere();
+    const mesh = new THREE.Mesh(merged, materialMap.get(name));
+    mesh.frustumCulled = true;
+    group.add(mesh);
+  }
+}
+
+function featureMaterialIndex(feature, index) {
+  let value = Number(feature.id ?? index * 31 + Number(feature.properties?.render_height ?? 0));
+  value = Math.abs(Math.trunc(value));
+  return value % BUILDING_PALETTE.length;
+}
+
+function getRoadStyle(properties) {
+  const category = properties.class;
+  const subclass = properties.subclass;
+  if (properties.brunnel === 'bridge' || category === 'bridge' || subclass === 'bridge') {
+    return { material: 'bridge', width: 8, bridge: true };
+  }
+  if (category === 'motorway') return { material: 'motorway', width: 16, bridge: false };
+  if (category === 'trunk' || category === 'primary') return { material: 'primary', width: 12, bridge: false };
+  if (category === 'secondary' || category === 'tertiary') return { material: 'secondary', width: 9, bridge: false };
+  if (category === 'minor' || category === 'residential') return { material: 'local', width: 6, bridge: false };
+  if (category === 'service' || category === 'transit') return { material: 'local', width: 4, bridge: false };
+  if (category === 'path' || subclass === 'pedestrian') return { material: 'path', width: 3.2, bridge: false };
+  if (category === 'pier' || subclass === 'pier') return { material: 'bridge', width: 9, bridge: true };
+  if (category === 'ferry' || category === 'aerialway') return { material: 'path', width: 2.5, bridge: false };
+  return null;
+}
+
+function createRoadRibbon(lines, unitsPerPoint, width, height) {
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  const halfWidth = width / 2;
+
+  for (const line of lines) {
+    const pts = line.map((point) => ({ x: point.x * unitsPerPoint, z: point.y * unitsPerPoint }));
+    if (pts.length < 2) continue;
+    const startVertex = positions.length / 3;
+    for (let i = 0; i < pts.length; i += 1) {
+      const previous = pts[Math.max(0, i - 1)];
+      const next = pts[Math.min(pts.length - 1, i + 1)];
+      let tx = next.x - previous.x;
+      let tz = next.z - previous.z;
+      const length = Math.hypot(tx, tz);
+      if (length < 1e-5) {
+        tx = 1;
+        tz = 0;
+      } else {
+        tx /= length;
+        tz /= length;
+      }
+      const normalX = -tz;
+      const normalZ = tx;
+      const half = i === 0 || i === pts.length - 1 ? halfWidth : Math.min(halfWidth * 1.45, halfWidth / Math.max(0.65, Math.abs(normalX * -tz + normalZ * tx)));
+      const point = pts[i];
+      positions.push(point.x + normalX * half, height, point.z + normalZ * half);
+      positions.push(point.x - normalX * half, height, point.z - normalZ * half);
+      uvs.push(0, i / (pts.length - 1), 1, i / (pts.length - 1));
+      if (i > 0) {
+        const current = startVertex + i * 2;
+        const prior = current - 2;
+        indices.push(prior, current, prior + 1, prior + 1, current, current + 1);
+      }
+    }
+  }
+
+  if (!positions.length) return null;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function groundTile(span) {
+  const geometry = new THREE.PlaneGeometry(span, span);
+  geometry.rotateX(-Math.PI / 2);
+  geometry.translate(span / 2, -1.2, span / 2);
+  return new THREE.Mesh(geometry, materials.ground);
+}
+
+function buildTile(vectorTile, descriptor) {
+  const group = new THREE.Group();
+  const tileCount = 2 ** sourceTileZoom;
+  const span = EARTH_CIRCUMFERENCE / tileCount;
+  const tileLatitude = latitudeAtTileY(descriptor.tileY, sourceTileZoom);
+  const localScale = Math.cos(THREE.MathUtils.degToRad(tileLatitude));
+  const materialMap = new Map();
+  const waterBuckets = new Map([['water', []]]);
+  const landBuckets = new Map([['grass', []], ['park', []], ['wood', []], ['pitch', []]]);
+  const roadBuckets = new Map(Object.keys(ROAD_PALETTE).map((key) => [key, []]));
+  const buildings = new Map(BUILDING_PALETTE.map((_, index) => [`building-${index}`, []]));
+  const unitsForLayer = (layer) => span / (layer.extent || TILE_EXTENT_FALLBACK);
+
+  group.add(groundTile(span));
+
+  const waterLayer = vectorTile.layers.water;
+  if (waterLayer) {
+    for (let i = 0; i < waterLayer.length; i += 1) {
+      const feature = waterLayer.feature(i);
+      if (feature.type !== 3) continue;
+      const units = unitsForLayer(waterLayer);
+      for (const geometry of polygonGeometries(feature.loadGeometry(), units)) addBucket(waterBuckets, 'water', geometry);
+    }
+  }
+
+  const landcover = vectorTile.layers.landcover;
+  if (landcover) {
+    for (let i = 0; i < landcover.length; i += 1) {
+      const feature = landcover.feature(i);
+      if (feature.type !== 3) continue;
+      const subclass = feature.properties.subclass ?? feature.properties.class;
+      const bucket = subclass === 'wood' || subclass === 'forest' ? 'wood' : subclass === 'park' ? 'park' : 'grass';
+      for (const geometry of polygonGeometries(feature.loadGeometry(), unitsForLayer(landcover))) addBucket(landBuckets, bucket, geometry);
+    }
+  }
+
+  const landuse = vectorTile.layers.landuse;
+  if (landuse) {
+    for (let i = 0; i < landuse.length; i += 1) {
+      const feature = landuse.feature(i);
+      if (feature.type !== 3) continue;
+      const category = feature.properties.class;
+      if (!['park', 'playground', 'pitch', 'garden', 'grass', 'recreation_ground'].includes(category)) continue;
+      const bucket = category === 'pitch' ? 'pitch' : 'park';
+      for (const geometry of polygonGeometries(feature.loadGeometry(), unitsForLayer(landuse))) addBucket(landBuckets, bucket, geometry);
+    }
+  }
+
+  const buildingsLayer = vectorTile.layers.building;
+  if (buildingsLayer) {
+    for (let i = 0; i < buildingsLayer.length; i += 1) {
+      const feature = buildingsLayer.feature(i);
+      if (feature.type !== 3) continue;
+      const rawHeight = Number(feature.properties.render_height);
+      const rawBase = Number(feature.properties.render_min_height);
+      const height = Math.max(4, Math.min(260, Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 8)) * localScale;
+      const base = Math.max(0, Math.min(height - 1, (Number.isFinite(rawBase) ? rawBase : 0) * localScale));
+      const index = featureMaterialIndex(feature, i);
+      const bucket = `building-${index}`;
+      const units = unitsForLayer(buildingsLayer);
+      for (const geometry of polygonGeometries(feature.loadGeometry(), units, height - base, true)) {
+        geometry.translate(0, base, 0);
+        addBucket(buildings, bucket, geometry);
+      }
+      materialMap.set(bucket, materials.building[index]);
+    }
+  }
+
+  const transport = vectorTile.layers.transportation;
+  if (transport) {
+    for (let i = 0; i < transport.length; i += 1) {
+      const feature = transport.feature(i);
+      const style = getRoadStyle(feature.properties);
+      if (!style) continue;
+      const bucket = style.material;
+      const units = unitsForLayer(transport);
+      const deckHeight = (style.bridge ? 8 : 0.12) * localScale;
+      if (feature.type === 2) {
+        const width = style.width * localScale;
+        addBucket(roadBuckets, bucket, createRoadRibbon(feature.loadGeometry(), units, width, deckHeight));
+      } else if (feature.type === 3) {
+        for (const geometry of polygonGeometries(feature.loadGeometry(), units)) {
+          geometry.translate(0, deckHeight, 0);
+          addBucket(roadBuckets, bucket, geometry);
+        }
+      }
+    }
+  }
+
+  const waterways = vectorTile.layers.waterway;
+  if (waterways) {
+    for (let i = 0; i < waterways.length; i += 1) {
+      const feature = waterways.feature(i);
+      if (feature.type !== 2) continue;
+      const width = (feature.properties.class === 'river' ? 12 : 5) * localScale;
+      const geometry = createRoadRibbon(feature.loadGeometry(), unitsForLayer(waterways), width, 0.2);
+      if (geometry) addBucket(waterBuckets, 'water', geometry);
+    }
+  }
+
+  mergeBuckets(group, waterBuckets, new Map([['water', materials.water]]), 0.05);
+  mergeBuckets(group, landBuckets, new Map([
+    ['grass', materials.grass], ['park', materials.park], ['wood', materials.wood], ['pitch', materials.pitch],
+  ]), 0.04);
+  mergeBuckets(group, buildings, materialMap);
+  mergeBuckets(group, roadBuckets, new Map(Object.entries(materials.road)));
+
+  return group;
+}
+
+function disposeGroup(group) {
+  group.traverse((object) => {
+    if (object.geometry) object.geometry.dispose();
+  });
+}
+
+function updateCameraAndTiles() {
+  // Keep every tile near the origin so large Mercator coordinates never reach the GPU.
+  tileRoot.position.set(0, 0, 0);
+  const tileCount = 2 ** sourceTileZoom;
+  for (const record of tileGroups.values()) {
+    record.group.position.set(
+      (record.rawX / tileCount) * EARTH_CIRCUMFERENCE - cameraTarget.x,
+      0,
+      (record.tileY / tileCount) * EARTH_CIRCUMFERENCE - cameraTarget.z,
+    );
+  }
+
+  const horizontal = Math.cos(elevation) * cameraDistance;
+  camera.position.set(
+    Math.sin(azimuth) * horizontal,
+    Math.sin(elevation) * cameraDistance,
+    Math.cos(azimuth) * horizontal,
+  );
+  camera.lookAt(0, 0, 0);
+  updateReadout();
+  updateWantedTiles();
+}
+
+async function initializeTileSource() {
+  statusElement.textContent = 'READING TILE SOURCE';
+  const styleResponse = await fetch(STYLE_URL);
+  if (!styleResponse.ok) throw new Error(`Style request failed: ${styleResponse.status}`);
+  const style = await styleResponse.json();
+  const vectorSource = Object.values(style.sources).find((source) => source.type === 'vector' && source.url);
+  if (!vectorSource) throw new Error('The OpenFreeMap style has no vector source');
+  const metadataResponse = await fetch(vectorSource.url);
+  if (!metadataResponse.ok) throw new Error(`Tile metadata request failed: ${metadataResponse.status}`);
+  const metadata = await metadataResponse.json();
+  if (!metadata.tiles?.length) throw new Error('The vector source did not provide tile URLs');
+  tileTemplate = metadata.tiles[0];
+  sourceTileZoom = Math.min(14, metadata.maxzoom ?? 14);
+  worldReady = true;
+  statusElement.textContent = 'STREAMING VECTOR TILES';
+  updateWantedTiles(true);
+}
+
+function moveToCity(key) {
+  const city = cities[key];
+  if (!city) return;
+  cameraTarget.x = longitudeToWorldX(city.lng);
+  cameraTarget.z = latitudeToWorldY(city.lat);
+  azimuth = THREE.MathUtils.degToRad(city.bearing);
+  elevation = THREE.MathUtils.degToRad(52);
+  cameraDistance = 3100;
+  lastCenterTile = '';
+  locationButtons.forEach((button) => {
+    const selected = button.dataset.location === key;
+    button.classList.toggle('is-active', selected);
+    if (selected) button.setAttribute('aria-current', 'location');
+    else button.removeAttribute('aria-current');
+  });
+  updateCameraAndTiles();
+}
+
+locationButtons.forEach((button) => button.addEventListener('click', () => moveToCity(button.dataset.location)));
+document.querySelector('#reset-view').addEventListener('click', () => moveToCity('san-francisco'));
+
+renderer.domElement.addEventListener('contextmenu', (event) => event.preventDefault());
+renderer.domElement.addEventListener('pointerdown', (event) => {
+  const orbiting = event.button === 2 || event.shiftKey;
+  dragging = { id: event.pointerId, x: event.clientX, y: event.clientY, mode: orbiting ? 'orbit' : 'pan' };
+  renderer.domElement.setPointerCapture(event.pointerId);
+  renderer.domElement.classList.add('is-dragging');
+});
+renderer.domElement.addEventListener('pointermove', (event) => {
+  if (!dragging || dragging.id !== event.pointerId) return;
+  const dx = event.clientX - dragging.x;
+  const dy = event.clientY - dragging.y;
+  dragging.x = event.clientX;
+  dragging.y = event.clientY;
+
+  if (dragging.mode === 'orbit') {
+    azimuth -= dx * 0.006;
+    elevation = THREE.MathUtils.clamp(elevation + dy * 0.004, THREE.MathUtils.degToRad(28), THREE.MathUtils.degToRad(76));
+  } else {
+    const worldPerPixel = (2 * cameraDistance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / window.innerHeight;
+    const rightX = Math.cos(azimuth);
+    const rightZ = -Math.sin(azimuth);
+    cameraTarget.x += -dx * worldPerPixel * rightX + dy * worldPerPixel * Math.sin(azimuth);
+    cameraTarget.z += -dx * worldPerPixel * rightZ + dy * worldPerPixel * Math.cos(azimuth);
+  }
+  updateCameraAndTiles();
+});
+function stopDragging(event) {
+  if (!dragging || dragging.id !== event.pointerId) return;
+  dragging = null;
+  renderer.domElement.classList.remove('is-dragging');
+}
+renderer.domElement.addEventListener('pointerup', stopDragging);
+renderer.domElement.addEventListener('pointercancel', stopDragging);
+renderer.domElement.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  cameraDistance = THREE.MathUtils.clamp(cameraDistance * Math.exp(event.deltaY * 0.001), 1050, 9000);
+  updateCameraAndTiles();
+}, { passive: false });
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  updateCamera();
+  renderer.render(scene, camera);
+}
+
+updateCameraAndTiles();
+animate();
+initializeTileSource().catch((error) => {
+  console.error('Could not initialize OpenFreeMap vector tiles:', error);
+  statusElement.textContent = 'TILE SOURCE UNAVAILABLE';
+});
