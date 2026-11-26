@@ -1,6 +1,6 @@
 # Blockworld
 
-A small Vite + Three.js prototype that fetches OpenFreeMap vector tiles, decodes their feature geometry in the browser, and builds a stylized 3D world from it. Buildings are extruded from footprints; streets and bridges are generated as meshes. Nearby chunks stream in and out as the camera moves, and the renderer selects source tile zooms from 0–14 based on camera distance.
+A small Vite + Three.js prototype that fetches OpenFreeMap vector tiles, decodes their feature geometry in the browser, and builds a stylized 3D world from it. Buildings are extruded from footprints; streets and bridges are generated as meshes. Nearby chunks stream in and out as the camera moves, and the renderer selects source tile zooms based on camera distance. Zooming out is capped at the highest-detail building tile level (z14), avoiding overzooming beyond the source geometry.
 
 ## Run locally
 

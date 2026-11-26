@@ -9,7 +9,7 @@ const EARTH_CIRCUMFERENCE = 40075016.68557849;
 const TILE_EXTENT_FALLBACK = 4096;
 const TILE_RADIUS = 2;
 const TILE_CONCURRENCY = 6;
-const MAX_CAMERA_DISTANCE = EARTH_CIRCUMFERENCE * 1.5;
+const MIN_BUILDING_TILE_ZOOM = 14;
 const BUILDING_PALETTE = ['#d4be96', '#c7b189', '#dfcba5', '#bda77f', '#e0c99c', '#cdbb9d'];
 const ROAD_PALETTE = {
   motorway: '#d5ad75',
@@ -53,7 +53,24 @@ const fill = new THREE.DirectionalLight('#d9e5cb', 0.7);
 fill.position.set(2200, 1000, 1400);
 scene.add(fill);
 
+const makeFlatMaterial = (color) => new THREE.MeshBasicMaterial({
+  color,
+  side: THREE.DoubleSide,
+  depthTest: false,
+  depthWrite: false,
+  toneMapped: false,
+});
+
 const materials = {
+  flat: {
+    ground: makeFlatMaterial('#aab88c'),
+    grass: makeFlatMaterial('#adbf8b'),
+    park: makeFlatMaterial('#9eb47b'),
+    wood: makeFlatMaterial('#81986d'),
+    pitch: makeFlatMaterial('#c0bd8d'),
+    water: makeFlatMaterial('#82b5bd'),
+    road: Object.fromEntries(Object.entries(ROAD_PALETTE).map(([name, color]) => [name, makeFlatMaterial(color)])),
+  },
   ground: new THREE.MeshStandardMaterial({ color: '#aab88c', roughness: 1, flatShading: true }),
   grass: new THREE.MeshStandardMaterial({ color: '#adbf8b', roughness: 1, flatShading: true }),
   park: new THREE.MeshStandardMaterial({ color: '#9eb47b', roughness: 1, flatShading: true }),
@@ -73,6 +90,7 @@ const tileGroups = new Map();
 const pendingTiles = new Set();
 const queuedTiles = [];
 let desiredTileKeys = new Set();
+let desiredTileDescriptors = new Map();
 let activeTileRequests = 0;
 let tileTemplate = null;
 let sourceTileZoom = 14;
@@ -114,6 +132,17 @@ function latitudeAtTileY(y, zoom) {
   return THREE.MathUtils.radToDeg(Math.atan(Math.sinh(Math.PI * (1 - 2 * normalizedY))));
 }
 
+function maximumCameraDistance() {
+  const minimumZoom = Math.min(MIN_BUILDING_TILE_ZOOM, Math.max(0, maxSourceTileZoom));
+  const tileSpan = EARTH_CIRCUMFERENCE / (2 ** minimumZoom);
+  const visibleSpanLimit = tileSpan * 1.22;
+  return visibleSpanLimit / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+}
+
+function clampCameraDistance(distance) {
+  return Math.min(maximumCameraDistance(), Math.max(500, distance));
+}
+
 function updateCamera() {
   const horizontal = Math.cos(FIXED_ELEVATION) * cameraDistance;
   camera.position.set(
@@ -134,8 +163,10 @@ function updateSourceTileZoom() {
   let nextZoom = sourceTileZoom;
   // Keep the active tile scale stable around boundaries so scrolling doesn't
   // flicker between LODs. Large jumps can cross several levels in one step.
-  while (nextZoom > 0 && viewSpan > (EARTH_CIRCUMFERENCE / (2 ** nextZoom)) * 1.25) nextZoom -= 1;
-  while (nextZoom < maxSourceTileZoom && viewSpan < (EARTH_CIRCUMFERENCE / (2 ** (nextZoom + 1))) / 1.25) nextZoom += 1;
+  const minimumZoom = Math.min(MIN_BUILDING_TILE_ZOOM, maxSourceTileZoom);
+  while (nextZoom > minimumZoom && viewSpan > (EARTH_CIRCUMFERENCE / (2 ** nextZoom)) * 1.25) nextZoom -= 1;
+  while (nextZoom < maxSourceTileZoom && viewSpan < (EARTH_CIRCUMFERENCE / (2 ** (nextZoom + 1))) * 1.1) nextZoom += 1;
+  nextZoom = Math.min(maxSourceTileZoom, Math.max(minimumZoom, nextZoom));
   if (nextZoom !== sourceTileZoom) {
     sourceTileZoom = nextZoom;
     lastCenterTile = '';
@@ -143,8 +174,8 @@ function updateSourceTileZoom() {
 }
 
 function updateTilePositions() {
-  const tileCount = 2 ** sourceTileZoom;
   for (const record of tileGroups.values()) {
+    const tileCount = 2 ** record.tileZoom;
     record.group.position.set(
       (record.rawX / tileCount) * EARTH_CIRCUMFERENCE - cameraTarget.x,
       0,
@@ -157,7 +188,8 @@ function updateTilePositions() {
 }
 
 function setStatus() {
-  const loaded = tileGroups.size;
+  let loaded = 0;
+  for (const key of desiredTileKeys) if (tileGroups.has(key)) loaded += 1;
   const wanted = desiredTileKeys.size;
   tileCountElement.textContent = String(loaded).padStart(2, '0');
   statusDotElement.classList.toggle('is-online', loaded > 0);
@@ -185,6 +217,7 @@ function tileDescriptor(rawX, tileY) {
   return {
     rawX,
     tileY,
+    tileZoom: sourceTileZoom,
     urlX,
     key: `${sourceTileZoom}/${rawX}/${tileY}`,
   };
@@ -208,13 +241,16 @@ function updateWantedTiles(force = false) {
       wanted.set(descriptor.key, descriptor);
     }
   }
+  desiredTileDescriptors = wanted;
   desiredTileKeys = new Set(wanted.keys());
   for (let i = queuedTiles.length - 1; i >= 0; i -= 1) {
     if (!desiredTileKeys.has(queuedTiles[i].key)) queuedTiles.splice(i, 1);
   }
 
+  // Discard obsolete hidden candidates, but keep the currently visible tile set
+  // on screen until every tile for the new view/LOD has finished loading.
   for (const [key, record] of tileGroups) {
-    if (!desiredTileKeys.has(key)) {
+    if (!desiredTileKeys.has(key) && !record.group.visible) {
       tileRoot.remove(record.group);
       disposeGroup(record.group);
       tileGroups.delete(key);
@@ -228,8 +264,78 @@ function updateWantedTiles(force = false) {
   }
 
   updateTilePositions();
+  updateProgressiveTileSet();
   setStatus();
   pumpTileQueue();
+}
+
+function isDescendantTile(parent, child) {
+  if (child.tileZoom <= parent.tileZoom) return false;
+  const factor = 2 ** (child.tileZoom - parent.tileZoom);
+  return Math.floor(child.rawX / factor) === parent.rawX
+    && Math.floor(child.tileY / factor) === parent.tileY;
+}
+
+function removeTile(key, record) {
+  tileRoot.remove(record.group);
+  disposeGroup(record.group);
+  tileGroups.delete(key);
+}
+
+function updateProgressiveTileSet() {
+  if (!desiredTileKeys.size) return;
+
+  // Show fetched tiles immediately. If zooming in over a 3D parent, retain its
+  // ground plate but hide its detailed meshes so the child tiles can replace it
+  // without z-fighting. Flat, far-zoom parents remain as a visual underlay.
+  for (const key of desiredTileKeys) {
+    const record = tileGroups.get(key);
+    if (!record) continue;
+    record.group.visible = true;
+    for (const child of record.group.children) {
+      child.visible = true;
+      child.renderOrder = child.userData.baseRenderOrder ?? 0;
+    }
+  }
+
+  for (const [parentKey, parent] of [...tileGroups]) {
+    if (desiredTileKeys.has(parentKey)) continue;
+    const childDescriptors = [...desiredTileDescriptors.values()]
+      .filter((descriptor) => isDescendantTile(parent, descriptor));
+    if (!childDescriptors.length) continue;
+
+    const loadedChildren = childDescriptors.filter((descriptor) => tileGroups.has(descriptor.key));
+    if (!loadedChildren.length) continue;
+
+    if (parent.tileZoom > 12) {
+      for (const child of parent.group.children) {
+        if (!child.userData.isTerrain) child.visible = false;
+      }
+    } else {
+      for (const child of parent.group.children) {
+        if (!child.userData.isTerrain) child.renderOrder = -10;
+      }
+    }
+
+    if (loadedChildren.length === childDescriptors.length) removeTile(parentKey, parent);
+  }
+
+  // A newly loaded coarse tile replaces every finer tile fully contained by it.
+  for (const [childKey, child] of [...tileGroups]) {
+    if (desiredTileKeys.has(childKey)) continue;
+    const coveringTiles = [...desiredTileDescriptors.values()]
+      .filter((descriptor) => isDescendantTile(descriptor, child));
+    if (coveringTiles.some((descriptor) => tileGroups.has(descriptor.key))) removeTile(childKey, child);
+  }
+
+  // Panning at the same LOD has no parent/child overlap. Keep the old area until
+  // the requested area is complete, then release only the off-screen cache.
+  const complete = [...desiredTileKeys].every((key) => tileGroups.has(key));
+  if (complete) {
+    for (const [key, record] of [...tileGroups]) {
+      if (!desiredTileKeys.has(key)) removeTile(key, record);
+    }
+  }
 }
 
 function pumpTileQueue() {
@@ -254,7 +360,7 @@ function pumpTileQueue() {
 
 async function loadTile(descriptor) {
   const url = tileTemplate
-    .replace('{z}', String(sourceTileZoom))
+    .replace('{z}', String(descriptor.tileZoom))
     .replace('{x}', String(descriptor.urlX))
     .replace('{y}', String(descriptor.tileY));
   const response = await fetch(url);
@@ -267,10 +373,12 @@ async function loadTile(descriptor) {
     disposeGroup(group);
     return;
   }
-  const record = { group, rawX: descriptor.rawX, tileY: descriptor.tileY };
+  group.visible = true;
+  const record = { group, rawX: descriptor.rawX, tileY: descriptor.tileY, tileZoom: descriptor.tileZoom };
   tileGroups.set(descriptor.key, record);
   tileRoot.add(group);
   updateTilePositions();
+  updateProgressiveTileSet();
   setStatus();
 }
 
@@ -350,7 +458,7 @@ function addBucket(buckets, name, geometry) {
   buckets.get(name).push(geometry);
 }
 
-function mergeBuckets(group, buckets, materialMap, verticalOffset = 0) {
+function mergeBuckets(group, buckets, materialMap, verticalOffset = 0, renderOrder = 0) {
   for (const [name, geometries] of buckets) {
     if (!geometries.length) continue;
     const merged = geometries.length === 1 ? geometries[0] : mergeGeometries(geometries, false);
@@ -359,6 +467,8 @@ function mergeBuckets(group, buckets, materialMap, verticalOffset = 0) {
     if (verticalOffset !== 0) merged.translate(0, verticalOffset, 0);
     merged.computeBoundingSphere();
     const mesh = new THREE.Mesh(merged, materialMap.get(name));
+    mesh.renderOrder = renderOrder;
+    mesh.userData.baseRenderOrder = renderOrder;
     mesh.frustumCulled = true;
     group.add(mesh);
   }
@@ -434,19 +544,26 @@ function createRoadRibbon(lines, unitsPerPoint, width, height) {
   return geometry;
 }
 
-function groundTile(span) {
+function groundTile(span, flatMode) {
   const geometry = new THREE.PlaneGeometry(span, span);
   geometry.rotateX(-Math.PI / 2);
   geometry.translate(span / 2, -1.2, span / 2);
-  return new THREE.Mesh(geometry, materials.ground);
+  const mesh = new THREE.Mesh(geometry, flatMode ? materials.flat.ground : materials.ground);
+  mesh.userData.isTerrain = true;
+  mesh.userData.baseRenderOrder = 0;
+  mesh.renderOrder = 0;
+  return mesh;
 }
 
 function buildTile(vectorTile, descriptor) {
   const group = new THREE.Group();
-  const tileCount = 2 ** sourceTileZoom;
+  const tileCount = 2 ** descriptor.tileZoom;
   const span = EARTH_CIRCUMFERENCE / tileCount;
-  const tileLatitude = latitudeAtTileY(descriptor.tileY, sourceTileZoom);
+  const tileLatitude = latitudeAtTileY(descriptor.tileY, descriptor.tileZoom);
   const localScale = Math.cos(THREE.MathUtils.degToRad(tileLatitude));
+  // At small vector-tile zooms there are no buildings; render land/water/roads as
+  // ordered flat layers instead of relying on sub-pixel height offsets and depth precision.
+  const flatMode = descriptor.tileZoom <= 12;
   const materialMap = new Map();
   const waterBuckets = new Map([['water', []]]);
   const landBuckets = new Map([['grass', []], ['park', []], ['wood', []], ['pitch', []]]);
@@ -454,7 +571,7 @@ function buildTile(vectorTile, descriptor) {
   const buildings = new Map(BUILDING_PALETTE.map((_, index) => [`building-${index}`, []]));
   const unitsForLayer = (layer) => span / (layer.extent || TILE_EXTENT_FALLBACK);
 
-  group.add(groundTile(span));
+  group.add(groundTile(span, flatMode));
 
   const waterLayer = vectorTile.layers.water;
   if (waterLayer) {
@@ -541,12 +658,15 @@ function buildTile(vectorTile, descriptor) {
     }
   }
 
-  mergeBuckets(group, waterBuckets, new Map([['water', materials.water]]), 0.05);
   mergeBuckets(group, landBuckets, new Map([
-    ['grass', materials.grass], ['park', materials.park], ['wood', materials.wood], ['pitch', materials.pitch],
-  ]), 0.04);
-  mergeBuckets(group, buildings, materialMap);
-  mergeBuckets(group, roadBuckets, new Map(Object.entries(materials.road)));
+    ['grass', flatMode ? materials.flat.grass : materials.grass],
+    ['park', flatMode ? materials.flat.park : materials.park],
+    ['wood', flatMode ? materials.flat.wood : materials.wood],
+    ['pitch', flatMode ? materials.flat.pitch : materials.pitch],
+  ]), flatMode ? 0 : 0.04, 1);
+  mergeBuckets(group, waterBuckets, new Map([['water', flatMode ? materials.flat.water : materials.water]]), flatMode ? 0 : 0.05, 2);
+  mergeBuckets(group, buildings, materialMap, 0, 3);
+  mergeBuckets(group, roadBuckets, new Map(Object.entries(flatMode ? materials.flat.road : materials.road)), 0, 4);
 
   return group;
 }
@@ -561,8 +681,8 @@ function updateCameraAndTiles() {
   // Keep every tile near the origin so large Mercator coordinates never reach the GPU.
   updateSourceTileZoom();
   tileRoot.position.set(0, 0, 0);
-  const tileCount = 2 ** sourceTileZoom;
   for (const record of tileGroups.values()) {
+    const tileCount = 2 ** record.tileZoom;
     record.group.position.set(
       (record.rawX / tileCount) * EARTH_CIRCUMFERENCE - cameraTarget.x,
       0,
@@ -593,8 +713,10 @@ async function initializeTileSource() {
   const metadata = await metadataResponse.json();
   if (!metadata.tiles?.length) throw new Error('The vector source did not provide tile URLs');
   tileTemplate = metadata.tiles[0];
-  maxSourceTileZoom = Math.min(14, metadata.maxzoom ?? 14);
-  sourceTileZoom = maxSourceTileZoom;
+  const advertisedMaxZoom = Number(metadata.maxzoom ?? 14);
+  maxSourceTileZoom = Math.min(14, Math.max(0, Number.isFinite(advertisedMaxZoom) ? Math.floor(advertisedMaxZoom) : 14));
+  sourceTileZoom = Math.min(maxSourceTileZoom, Math.max(0, sourceTileZoom));
+  cameraDistance = clampCameraDistance(cameraDistance);
   worldReady = true;
   statusElement.textContent = 'STREAMING VECTOR TILES';
   updateSourceTileZoom();
@@ -606,7 +728,7 @@ function moveToCity(key) {
   if (!city) return;
   cameraTarget.x = longitudeToWorldX(city.lng);
   cameraTarget.z = latitudeToWorldY(city.lat);
-  cameraDistance = 3100;
+  cameraDistance = clampCameraDistance(3100);
   lastCenterTile = '';
   locationButtons.forEach((button) => {
     const selected = button.dataset.location === key;
@@ -665,7 +787,7 @@ renderer.domElement.addEventListener('pointerup', stopDragging);
 renderer.domElement.addEventListener('pointercancel', stopDragging);
 renderer.domElement.addEventListener('wheel', (event) => {
   event.preventDefault();
-  cameraDistance = THREE.MathUtils.clamp(cameraDistance * Math.exp(event.deltaY * 0.001), 500, MAX_CAMERA_DISTANCE);
+  cameraDistance = clampCameraDistance(cameraDistance * Math.exp(event.deltaY * 0.001));
   updateCameraAndTiles();
 }, { passive: false });
 
