@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TypedEmitter } from 'tiny-typed-emitter';
 
 const MAX_MERCATOR_LATITUDE = 85.0511287798;
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
@@ -7,6 +8,20 @@ export const WORLD_SIZE = EARTH_CIRCUMFERENCE * WORLD_SCALE;
 
 export interface TileCoordinate { x: number; y: number; z: number }
 export interface WorldCoordinate { x: number; y: number }
+export interface CameraState {
+  center: WorldCoordinate;
+  position: THREE.Vector3;
+  distance: number;
+  yaw: number;
+  pitch: number;
+}
+export interface CameraControllerEvents {
+  position: (position: THREE.Vector3) => void;
+  center: (center: WorldCoordinate) => void;
+  zoom: (distance: number) => void;
+  orientation: (yaw: number, pitch: number) => void;
+  change: (state: CameraState) => void;
+}
 interface DragState {
   pointerId: number;
   mode: 'pan' | 'orbit';
@@ -15,8 +30,8 @@ interface DragState {
   groundPoint: THREE.Vector3 | null;
 }
 
-/** Damped camera controls and normalized Web Mercator world/tile transforms. */
-export class CameraController {
+/** Damped, typed-event camera controls and normalized Web Mercator transforms. */
+export class CameraController extends TypedEmitter<CameraControllerEvents> {
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointer = new THREE.Vector2();
   private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -32,6 +47,7 @@ export class CameraController {
   private desiredPitch = 0.68;
 
   constructor(readonly camera: THREE.PerspectiveCamera, private readonly canvas: HTMLCanvasElement) {
+    super();
     this.bindInput();
   }
 
@@ -86,6 +102,11 @@ export class CameraController {
   }
 
   update(dt: number): void {
+    const previousCenter = { ...this.target };
+    const previousPosition = this.camera.position.clone();
+    const previousDistance = this.distance;
+    const previousYaw = this.yaw;
+    const previousPitch = this.pitch;
     this.updateKeyboard(dt);
     this.target.x += (this.desiredTarget.x - this.target.x) * (1 - Math.exp(-14 * dt));
     this.target.y += (this.desiredTarget.y - this.target.y) * (1 - Math.exp(-14 * dt));
@@ -102,6 +123,24 @@ export class CameraController {
     this.camera.lookAt(0, 0, 0);
     this.camera.far = Math.max(5000, this.distance * 30);
     this.camera.updateProjectionMatrix();
+
+    const centerChanged = this.target.x !== previousCenter.x || this.target.y !== previousCenter.y;
+    const positionChanged = this.camera.position.distanceToSquared(previousPosition) > 1e-12;
+    const zoomChanged = this.distance !== previousDistance;
+    const orientationChanged = this.yaw !== previousYaw || this.pitch !== previousPitch;
+    if (centerChanged) this.emit('center', { ...this.target });
+    if (positionChanged) this.emit('position', this.camera.position.clone());
+    if (zoomChanged) this.emit('zoom', this.distance);
+    if (orientationChanged) this.emit('orientation', this.yaw, this.pitch);
+    if (centerChanged || positionChanged || zoomChanged || orientationChanged) {
+      this.emit('change', {
+        center: { ...this.target },
+        position: this.camera.position.clone(),
+        distance: this.distance,
+        yaw: this.yaw,
+        pitch: this.pitch,
+      });
+    }
   }
 
   private screenToGround(clientX: number, clientY: number): THREE.Vector3 | null {

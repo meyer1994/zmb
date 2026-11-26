@@ -299,6 +299,11 @@ cityButtons.forEach((button) => button.addEventListener('click', () => {
   if (button.dataset.location && button.dataset.location in cities) setCity(button.dataset.location as CityKey);
 }));
 
+cameraController.on('change', () => {
+  updateReadout();
+  updateWantedTiles();
+});
+
 window.addEventListener('resize', () => {
   cameraController.resize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
@@ -339,8 +344,6 @@ function animate(now: number): void {
   for (const tile of tileCache.values()) {
     tile.group.position.copy(cameraController.tilePosition(tile));
   }
-  updateReadout();
-  updateWantedTiles();
   renderer.render(scene, camera);
 }
 
