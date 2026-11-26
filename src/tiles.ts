@@ -1,4 +1,5 @@
 import earcut, { flatten as flattenRings } from 'earcut';
+import simplify from 'simplify-js';
 import { VectorTile } from '@mapbox/vector-tile';
 import type { VectorTileFeature, VectorTileLayer } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
@@ -23,6 +24,7 @@ export interface DecodedTileData {
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
 const WORLD_SCALE = 0.05;
 const BUILDING_HEIGHT_EXAGGERATION = 3;
+const GEOMETRY_SIMPLIFY_TOLERANCE = 3;
 const FALLBACK_EXTENT = 4096;
 const GRASS_LANDUSE_CLASSES = new Set(['pitch', 'playground']);
 const PARK_BOUNDARY_CLASSES = new Set(['conservation', 'sustainable', 'national_park', 'nature_reserve', 'protected_area']);
@@ -61,10 +63,15 @@ function splitPolygonRings(rings: TilePoint[][]): PolygonRings[] {
 }
 
 function withoutClosingPoint(ring: TilePoint[]): TilePoint[] {
-  if (ring.length > 1 && ring[0].x === ring[ring.length - 1].x && ring[0].y === ring[ring.length - 1].y) {
-    return ring.slice(0, -1);
-  }
-  return ring;
+  const openRing = ring.length > 1 && ring[0].x === ring[ring.length - 1].x && ring[0].y === ring[ring.length - 1].y
+    ? ring.slice(0, -1)
+    : ring;
+  if (openRing.length <= 3) return openRing;
+
+  const simplified = simplify([...openRing, openRing[0]], GEOMETRY_SIMPLIFY_TOLERANCE, true);
+  const simplifiedRing = simplified.slice(0, -1);
+  if (simplifiedRing.length < 3 || Math.sign(signedArea(simplifiedRing)) !== Math.sign(signedArea(openRing))) return openRing;
+  return simplifiedRing;
 }
 
 function addPolygon(accumulator: FloorAccumulator, rings: TilePoint[][], extent: number, tileSpan: number): void {
@@ -195,7 +202,8 @@ function appendExtrudedPolygon(
 }
 
 function lineToRibbon(line: TilePoint[], halfWidth: number): TilePoint[] {
-  const points = line.filter((point, index) => index === 0 || point.x !== line[index - 1].x || point.y !== line[index - 1].y);
+  const points = simplify(line, GEOMETRY_SIMPLIFY_TOLERANCE, true)
+    .filter((point, index, simplified) => index === 0 || point.x !== simplified[index - 1].x || point.y !== simplified[index - 1].y);
   if (points.length < 2) return [];
   const left: TilePoint[] = [];
   const right: TilePoint[] = [];
