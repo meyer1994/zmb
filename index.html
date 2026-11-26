@@ -19,7 +19,10 @@
           <span>block<span class="brand-light">world</span></span>
         </a>
         <div class="connection"><i class="connection-dot"></i><span id="world-status">CONNECTING TO VECTOR TILES</span></div>
-        <button class="reset-button" id="reset-view" type="button"><span aria-hidden="true">↺</span> Reset view</button>
+        <div class="top-actions">
+          <button class="rotate-button" id="rotate-view" type="button" aria-label="Rotate the camera 90 degrees"><span aria-hidden="true">↻</span> Rotate 90°</button>
+          <button class="reset-button" id="reset-view" type="button"><span aria-hidden="true">↺</span> Reset view</button>
+        </div>
       </header>
 
       <section class="intro-card">
@@ -41,7 +44,8 @@
 
       <aside class="camera-hud" aria-label="Camera controls and position">
         <div class="hud-heading"><span>WORLD CAMERA</span><span class="hud-live">STREAMING</span></div>
-        <div class="camera-hint">Drag to pan <b>·</b> Right-drag to orbit <b>·</b> Scroll to zoom</div>
+        <div class="camera-hint">Drag to pan <b>·</b> Scroll to zoom <b>·</b> Q / E rotate</div>
+        <div class="fixed-angle">FIXED ISOMETRIC TILT · 52°</div>
         <div class="camera-coordinate" id="coordinates">—</div>
       </aside>
       <div class="data-credit">VECTOR DATA <span>·</span> <a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OPENFREEMAP</a> / <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OPENSTREETMAP</a></div>

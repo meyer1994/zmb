@@ -9,6 +9,7 @@ const EARTH_CIRCUMFERENCE = 40075016.68557849;
 const TILE_EXTENT_FALLBACK = 4096;
 const TILE_RADIUS = 2;
 const TILE_CONCURRENCY = 6;
+const MAX_CAMERA_DISTANCE = EARTH_CIRCUMFERENCE * 1.5;
 const BUILDING_PALETTE = ['#d4be96', '#c7b189', '#dfcba5', '#bda77f', '#e0c99c', '#cdbb9d'];
 const ROAD_PALETTE = {
   motorway: '#d5ad75',
@@ -19,9 +20,9 @@ const ROAD_PALETTE = {
   bridge: '#ddc292',
 };
 const cities = {
-  'san-francisco': { name: 'San Francisco', lng: -122.405, lat: 37.789, bearing: -28 },
-  lisbon: { name: 'Lisbon', lng: -9.1393, lat: 38.7223, bearing: -24 },
-  tokyo: { name: 'Tokyo', lng: 139.7671, lat: 35.6812, bearing: 24 },
+  'san-francisco': { name: 'San Francisco', lng: -122.405, lat: 37.789 },
+  lisbon: { name: 'Lisbon', lng: -9.1393, lat: 38.7223 },
+  tokyo: { name: 'Tokyo', lng: 139.7671, lat: 35.6812 },
 };
 
 const worldElement = document.querySelector('#world');
@@ -75,13 +76,15 @@ let desiredTileKeys = new Set();
 let activeTileRequests = 0;
 let tileTemplate = null;
 let sourceTileZoom = 14;
+let maxSourceTileZoom = 14;
 let worldReady = false;
 let tileErrorCount = 0;
 
 const start = cities['san-francisco'];
 const cameraTarget = { x: longitudeToWorldX(start.lng), z: latitudeToWorldY(start.lat) };
-let azimuth = THREE.MathUtils.degToRad(start.bearing);
-let elevation = THREE.MathUtils.degToRad(52);
+const FIXED_ELEVATION = THREE.MathUtils.degToRad(52);
+const ROTATION_STEP = Math.PI / 2;
+let azimuth = Math.PI / 4;
 let cameraDistance = 3100;
 let lastCenterTile = '';
 let dragging = null;
@@ -97,7 +100,8 @@ function latitudeToWorldY(latitude) {
 }
 
 function worldToLongitude(x) {
-  return (x / EARTH_CIRCUMFERENCE) * 360 - 180;
+  const longitude = (x / EARTH_CIRCUMFERENCE) * 360 - 180;
+  return ((longitude + 180) % 360 + 360) % 360 - 180;
 }
 
 function worldToLatitude(z) {
@@ -111,13 +115,31 @@ function latitudeAtTileY(y, zoom) {
 }
 
 function updateCamera() {
-  const horizontal = Math.cos(elevation) * cameraDistance;
+  const horizontal = Math.cos(FIXED_ELEVATION) * cameraDistance;
   camera.position.set(
     Math.sin(azimuth) * horizontal,
-    Math.sin(elevation) * cameraDistance,
+    Math.sin(FIXED_ELEVATION) * cameraDistance,
     Math.cos(azimuth) * horizontal,
   );
+  camera.far = Math.max(50000, cameraDistance * 4 + (EARTH_CIRCUMFERENCE / (2 ** sourceTileZoom)) * 2);
+  camera.updateProjectionMatrix();
+  scene.fog.near = Math.max(9000, cameraDistance * 1.8);
+  scene.fog.far = Math.max(19000, cameraDistance * 3.8);
   camera.lookAt(0, 0, 0);
+}
+
+function updateSourceTileZoom() {
+  if (!worldReady) return;
+  const viewSpan = 2 * cameraDistance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  let nextZoom = sourceTileZoom;
+  // Keep the active tile scale stable around boundaries so scrolling doesn't
+  // flicker between LODs. Large jumps can cross several levels in one step.
+  while (nextZoom > 0 && viewSpan > (EARTH_CIRCUMFERENCE / (2 ** nextZoom)) * 1.25) nextZoom -= 1;
+  while (nextZoom < maxSourceTileZoom && viewSpan < (EARTH_CIRCUMFERENCE / (2 ** (nextZoom + 1))) / 1.25) nextZoom += 1;
+  if (nextZoom !== sourceTileZoom) {
+    sourceTileZoom = nextZoom;
+    lastCenterTile = '';
+  }
 }
 
 function updateTilePositions() {
@@ -141,8 +163,8 @@ function setStatus() {
   statusDotElement.classList.toggle('is-online', loaded > 0);
   if (!worldReady) return;
   if (tileErrorCount && loaded === 0) statusElement.textContent = 'TILE SOURCE UNAVAILABLE';
-  else if (loaded < wanted) statusElement.textContent = `STREAMING ${loaded} / ${wanted} TILES`;
-  else statusElement.textContent = `WORLD ONLINE · ${loaded} TILES`;
+  else if (loaded < wanted) statusElement.textContent = `STREAMING Z${sourceTileZoom} · ${loaded} / ${wanted}`;
+  else statusElement.textContent = `WORLD ONLINE · Z${sourceTileZoom} · ${loaded} TILES`;
 }
 
 function updateReadout() {
@@ -173,7 +195,7 @@ function updateWantedTiles(force = false) {
   const count = 2 ** sourceTileZoom;
   const centerX = Math.floor((cameraTarget.x / EARTH_CIRCUMFERENCE) * count);
   const centerY = Math.floor((cameraTarget.z / EARTH_CIRCUMFERENCE) * count);
-  const centerKey = `${centerX}/${centerY}`;
+  const centerKey = `${sourceTileZoom}/${centerX}/${centerY}`;
   if (!force && centerKey === lastCenterTile) return;
   lastCenterTile = centerKey;
 
@@ -537,6 +559,7 @@ function disposeGroup(group) {
 
 function updateCameraAndTiles() {
   // Keep every tile near the origin so large Mercator coordinates never reach the GPU.
+  updateSourceTileZoom();
   tileRoot.position.set(0, 0, 0);
   const tileCount = 2 ** sourceTileZoom;
   for (const record of tileGroups.values()) {
@@ -547,10 +570,10 @@ function updateCameraAndTiles() {
     );
   }
 
-  const horizontal = Math.cos(elevation) * cameraDistance;
+  const horizontal = Math.cos(FIXED_ELEVATION) * cameraDistance;
   camera.position.set(
     Math.sin(azimuth) * horizontal,
-    Math.sin(elevation) * cameraDistance,
+    Math.sin(FIXED_ELEVATION) * cameraDistance,
     Math.cos(azimuth) * horizontal,
   );
   camera.lookAt(0, 0, 0);
@@ -570,9 +593,11 @@ async function initializeTileSource() {
   const metadata = await metadataResponse.json();
   if (!metadata.tiles?.length) throw new Error('The vector source did not provide tile URLs');
   tileTemplate = metadata.tiles[0];
-  sourceTileZoom = Math.min(14, metadata.maxzoom ?? 14);
+  maxSourceTileZoom = Math.min(14, metadata.maxzoom ?? 14);
+  sourceTileZoom = maxSourceTileZoom;
   worldReady = true;
   statusElement.textContent = 'STREAMING VECTOR TILES';
+  updateSourceTileZoom();
   updateWantedTiles(true);
 }
 
@@ -581,8 +606,6 @@ function moveToCity(key) {
   if (!city) return;
   cameraTarget.x = longitudeToWorldX(city.lng);
   cameraTarget.z = latitudeToWorldY(city.lat);
-  azimuth = THREE.MathUtils.degToRad(city.bearing);
-  elevation = THREE.MathUtils.degToRad(52);
   cameraDistance = 3100;
   lastCenterTile = '';
   locationButtons.forEach((button) => {
@@ -595,12 +618,26 @@ function moveToCity(key) {
 }
 
 locationButtons.forEach((button) => button.addEventListener('click', () => moveToCity(button.dataset.location)));
-document.querySelector('#reset-view').addEventListener('click', () => moveToCity('san-francisco'));
+function rotateCamera(direction = 1) {
+  azimuth = (azimuth + direction * ROTATION_STEP + Math.PI * 2) % (Math.PI * 2);
+  updateCameraAndTiles();
+}
+
+document.querySelector('#rotate-view').addEventListener('click', () => rotateCamera(1));
+document.querySelector('#reset-view').addEventListener('click', () => {
+  azimuth = Math.PI / 4;
+  moveToCity('san-francisco');
+});
+
+window.addEventListener('keydown', (event) => {
+  if (event.target instanceof HTMLElement && ['INPUT', 'TEXTAREA'].includes(event.target.tagName)) return;
+  if (event.key.toLowerCase() === 'q') rotateCamera(-1);
+  if (event.key.toLowerCase() === 'e') rotateCamera(1);
+});
 
 renderer.domElement.addEventListener('contextmenu', (event) => event.preventDefault());
 renderer.domElement.addEventListener('pointerdown', (event) => {
-  const orbiting = event.button === 2 || event.shiftKey;
-  dragging = { id: event.pointerId, x: event.clientX, y: event.clientY, mode: orbiting ? 'orbit' : 'pan' };
+  dragging = { id: event.pointerId, x: event.clientX, y: event.clientY };
   renderer.domElement.setPointerCapture(event.pointerId);
   renderer.domElement.classList.add('is-dragging');
 });
@@ -611,16 +648,12 @@ renderer.domElement.addEventListener('pointermove', (event) => {
   dragging.x = event.clientX;
   dragging.y = event.clientY;
 
-  if (dragging.mode === 'orbit') {
-    azimuth -= dx * 0.006;
-    elevation = THREE.MathUtils.clamp(elevation + dy * 0.004, THREE.MathUtils.degToRad(28), THREE.MathUtils.degToRad(76));
-  } else {
-    const worldPerPixel = (2 * cameraDistance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / window.innerHeight;
-    const rightX = Math.cos(azimuth);
-    const rightZ = -Math.sin(azimuth);
-    cameraTarget.x += -dx * worldPerPixel * rightX + dy * worldPerPixel * Math.sin(azimuth);
-    cameraTarget.z += -dx * worldPerPixel * rightZ + dy * worldPerPixel * Math.cos(azimuth);
-  }
+  const worldPerPixel = (2 * cameraDistance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / window.innerHeight;
+  const rightX = Math.cos(azimuth);
+  const rightZ = -Math.sin(azimuth);
+  cameraTarget.x += -dx * worldPerPixel * rightX + dy * worldPerPixel * Math.sin(azimuth);
+  cameraTarget.z += -dx * worldPerPixel * rightZ + dy * worldPerPixel * Math.cos(azimuth);
+  cameraTarget.z = THREE.MathUtils.clamp(cameraTarget.z, 0, EARTH_CIRCUMFERENCE);
   updateCameraAndTiles();
 });
 function stopDragging(event) {
@@ -632,7 +665,7 @@ renderer.domElement.addEventListener('pointerup', stopDragging);
 renderer.domElement.addEventListener('pointercancel', stopDragging);
 renderer.domElement.addEventListener('wheel', (event) => {
   event.preventDefault();
-  cameraDistance = THREE.MathUtils.clamp(cameraDistance * Math.exp(event.deltaY * 0.001), 1050, 9000);
+  cameraDistance = THREE.MathUtils.clamp(cameraDistance * Math.exp(event.deltaY * 0.001), 500, MAX_CAMERA_DISTANCE);
   updateCameraAndTiles();
 }, { passive: false });
 

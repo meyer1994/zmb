@@ -149,7 +149,14 @@ a { color: inherit; font: inherit; }
   50% { box-shadow: 0 0 0 6px rgba(212, 170, 88, 0.05); }
 }
 
-.reset-button {
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.reset-button,
+.rotate-button {
   display: inline-flex;
   min-height: 37px;
   align-items: center;
@@ -164,13 +171,15 @@ a { color: inherit; font: inherit; }
   transition: background 160ms ease, border-color 160ms ease, transform 160ms ease;
 }
 
-.reset-button:hover {
+.reset-button:hover,
+.rotate-button:hover {
   transform: translateY(-1px);
   border-color: rgba(49, 61, 44, 0.48);
   background: #f8f7ef;
 }
 
-.reset-button span { font-size: 17px; font-weight: 400; line-height: 1; }
+.reset-button span,
+.rotate-button span { font-size: 17px; font-weight: 400; line-height: 1; }
 
 .intro-card {
   position: absolute;
@@ -279,6 +288,7 @@ a { color: inherit; font: inherit; }
 .hud-live { color: #78925e; }
 .camera-hint { margin-top: 10px; color: #737b6c; font-size: 9px; }
 .camera-hint b { padding: 0 3px; color: #a7aa9d; font-weight: 400; }
+.fixed-angle { margin-top: 7px; color: #82906f; font-family: var(--mono); font-size: 8px; letter-spacing: 0.08em; }
 .camera-coordinate { margin-top: 9px; color: #344132; font-family: var(--mono); font-size: 10px; }
 
 .data-credit {
@@ -320,7 +330,8 @@ a { color: inherit; font: inherit; }
 
 @media (max-width: 400px) {
   .brand { font-size: 15px; }
-  .reset-button { min-height: 34px; padding: 0 9px; font-size: 10px; }
+  .reset-button,
+  .rotate-button { min-height: 34px; gap: 5px; padding: 0 8px; font-size: 9px; }
   .intro-card h1 { font-size: 39px; }
   .location-chip { padding: 8px 6px; }
   .camera-hint { font-size: 8px; }
