@@ -13,6 +13,7 @@
   "dependencies": {
     "@mapbox/vector-tile": "^3.0.0",
     "earcut": "^3.2.4",
+    "lru-cache": "^11.5.3",
     "pbf": "^5.2.0",
     "three": "^0.187.0"
   },

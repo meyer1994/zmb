@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { LRUCache } from 'lru-cache';
 import { CameraController, type TileCoordinate } from './camera.ts';
 import { tiles, type DecodedTileData } from './tiles.ts';
 import './style.css';
@@ -12,7 +13,7 @@ const cities = {
 };
 type CityKey = keyof typeof cities;
 interface TileDescriptor extends TileCoordinate { key: string }
-interface TileRecord extends TileCoordinate { group: THREE.Group; lastUsed: number }
+interface TileRecord extends TileCoordinate { group: THREE.Group }
 
 const worldElement = document.querySelector<HTMLElement>('#world')!;
 const statusElement = document.querySelector<HTMLElement>('#world-status')!;
@@ -45,7 +46,13 @@ const buildingMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roug
 const tileRoot = new THREE.Group();
 scene.add(tileRoot);
 
-const tileCache = new Map<string, TileRecord>();
+const tileCache = new LRUCache<string, TileRecord>({
+  max: TILE_STREAM_CONFIG.maxCacheSize,
+  dispose: (tile) => {
+    tileRoot.remove(tile.group);
+    disposeTile(tile.group);
+  },
+});
 const inflight = new Set<string>();
 const queue: TileDescriptor[] = [];
 let desiredKeys = new Set<string>();
@@ -96,7 +103,7 @@ function updateWantedTiles(force = false): void {
     }
   }
   desiredKeys = new Set(wanted.keys());
-  for (const record of tileCache.values()) record.group.visible = desiredKeys.has(tileKey(record));
+  updateTileVisibility();
   for (let index = queue.length - 1; index >= 0; index -= 1) {
     if (!desiredKeys.has(queue[index].key)) queue.splice(index, 1);
   }
@@ -157,6 +164,7 @@ function makeTileGroup(decoded: DecodedTileData, zoom: number): THREE.Group {
   const ground = new THREE.Mesh(groundGeometry, groundMaterial);
   ground.position.set(span / 2, -0.02, span / 2);
   ground.userData.ownsMaterial = true;
+  group.userData.ground = ground;
   group.add(ground);
 
   if (decoded.buildings.positions.length) {
@@ -166,7 +174,9 @@ function makeTileGroup(decoded: DecodedTileData, zoom: number): THREE.Group {
     geometry.setIndex(new THREE.BufferAttribute(decoded.buildings.indices, 1));
     geometry.computeVertexNormals();
     geometry.computeBoundingSphere();
-    group.add(new THREE.Mesh(geometry, buildingMaterial));
+    const buildings = new THREE.Mesh(geometry, buildingMaterial);
+    group.userData.buildings = buildings;
+    group.add(buildings);
   }
   return group;
 }
@@ -186,24 +196,46 @@ function disposeTile(group: THREE.Group): void {
   });
 }
 
+function removeTile(key: string): void {
+  tileCache.delete(key);
+}
+
 function evictTiles(): void {
   const center = cameraController.worldToTile(sourceZoom);
   const keepRadius = THREE.MathUtils.clamp(Math.ceil((cameraController.cameraDistance / cameraController.tileSpan(sourceZoom)) * 0.65) + 2, 3, 7);
-  for (const [key, tile] of tileCache) {
-    if (tile.z !== sourceZoom || Math.abs(tile.x - center.x) > keepRadius || Math.abs(tile.y - center.y) > keepRadius) {
-      tileRoot.remove(tile.group);
-      disposeTile(tile.group);
-      tileCache.delete(key);
+  const complete = desiredKeys.size > 0 && [...desiredKeys].every((key) => tileCache.has(key));
+  for (const [key, tile] of [...tileCache.entries()]) {
+    if (complete) {
+      if (!desiredKeys.has(key)) removeTile(key);
+      continue;
+    }
+    // Keep nearby old-zoom/panned tiles as a temporary visual fallback while
+    // requested tiles arrive. Express every tile center at the active zoom.
+    const scale = 2 ** (sourceZoom - tile.z);
+    const tileX = (tile.x + 0.5) * scale;
+    const tileY = (tile.y + 0.5) * scale;
+    if (Math.abs(tileX - (center.x + 0.5)) > keepRadius + 1 || Math.abs(tileY - (center.y + 0.5)) > keepRadius + 1) {
+      removeTile(key);
     }
   }
-  if (tileCache.size > TILE_STREAM_CONFIG.maxCacheSize) {
-    const oldest = [...tileCache.entries()].sort((a, b) => a[1].lastUsed - b[1].lastUsed);
-    while (tileCache.size > TILE_STREAM_CONFIG.maxCacheSize && oldest.length) {
-      const [key, tile] = oldest.shift()!;
-      tileRoot.remove(tile.group);
-      disposeTile(tile.group);
-      tileCache.delete(key);
-    }
+}
+
+function updateTileVisibility(): void {
+  let loadedCount = 0;
+  for (const key of desiredKeys) {
+    if (tileCache.get(key)) loadedCount += 1;
+  }
+  const complete = desiredKeys.size > 0 && loadedCount === desiredKeys.size;
+  const hasNewZoomTile = loadedCount > 0;
+  const hasFallbackZoom = [...tileCache.values()].some((tile) => tile.z !== sourceZoom);
+
+  for (const [key, tile] of tileCache) {
+    const desired = tile.z === sourceZoom && desiredKeys.has(key);
+    tile.group.visible = desired || !complete;
+    const buildings = tile.group.userData.buildings as THREE.Mesh | undefined;
+    if (buildings) buildings.visible = tile.z === sourceZoom || !hasNewZoomTile;
+    const ground = tile.group.userData.ground as THREE.Mesh | undefined;
+    if (ground) ground.position.y = desired && hasFallbackZoom && !complete ? -0.018 : -0.02;
   }
 }
 
@@ -242,7 +274,8 @@ async function loadTile(tile: TileDescriptor): Promise<void> {
   const group = makeTileGroup(decoded, tile.z);
   group.position.copy(cameraController.tilePosition(tile));
   tileRoot.add(group);
-  tileCache.set(tile.key, { ...tile, group, lastUsed: performance.now() });
+  tileCache.set(tile.key, { ...tile, group });
+  updateTileVisibility();
   evictTiles();
   setStatus();
 }
@@ -305,7 +338,6 @@ function animate(now: number): void {
   }
   for (const tile of tileCache.values()) {
     tile.group.position.copy(cameraController.tilePosition(tile));
-    tile.group.visible = desiredKeys.has(tileKey(tile));
   }
   updateReadout();
   updateWantedTiles();
