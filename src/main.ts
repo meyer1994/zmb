@@ -1,6 +1,32 @@
 import * as THREE from 'three';
-import { materials } from './tile-materials.js';
+import { materials } from './tile-materials.ts';
+import type { ConvertedBufferAttribute, ConvertedTileMesh, TileConversionDescriptor } from './tile-converter.ts';
 import './style.css';
+
+interface TileCoordinate {
+  rawX: number;
+  tileY: number;
+  tileZoom: number;
+}
+
+interface TileDescriptor extends TileCoordinate {
+  urlX: number;
+  key: string;
+}
+
+interface TileRecord extends TileCoordinate {
+  group: THREE.Group;
+  rawX: number;
+  tileY: number;
+  tileZoom: number;
+}
+
+interface DownloadedTile {
+  x: number;
+  y: number;
+  z: number;
+  bytes: Uint8Array;
+}
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
@@ -23,7 +49,7 @@ const statusElement = document.querySelector('#world-status');
 const statusDotElement = document.querySelector('.connection-dot');
 const tileCountElement = document.querySelector('#tile-count');
 const coordinatesElement = document.querySelector('#coordinates');
-const locationButtons = [...document.querySelectorAll('.location-chip')];
+const locationButtons = [...document.querySelectorAll<HTMLButtonElement>('.location-chip')];
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#dfe5d4');
@@ -51,16 +77,16 @@ scene.add(fill);
 
 const tileRoot = new THREE.Group();
 scene.add(tileRoot);
-const tileWorker = new Worker(new URL('./tile-worker.js', import.meta.url), { type: 'module' });
-const tileConversionJobs = new Map();
+const tileWorker = new Worker(new URL('./tile-worker.ts', import.meta.url), { type: 'module' });
+const tileConversionJobs = new Map<number, { resolve: (group: THREE.Group) => void; reject: (error: Error) => void }>();
 let nextTileConversionId = 1;
-const tileGroups = new Map();
-const pendingTiles = new Set();
-const queuedTiles = [];
-let desiredTileKeys = new Set();
-let desiredTileDescriptors = new Map();
+const tileGroups = new Map<string, TileRecord>();
+const pendingTiles = new Set<string>();
+const queuedTiles: TileDescriptor[] = [];
+let desiredTileKeys = new Set<string>();
+let desiredTileDescriptors = new Map<string, TileDescriptor>();
 let activeTileRequests = 0;
-let tileTemplate = null;
+let tileTemplate: string | null = null;
 let sourceTileZoom = 14;
 let maxSourceTileZoom = 14;
 let worldReady = false;
@@ -78,7 +104,7 @@ tileWorker.addEventListener('message', (event) => {
   try {
     job.resolve(createTileGroup(meshes));
   } catch (conversionError) {
-    job.reject(conversionError);
+    job.reject(conversionError instanceof Error ? conversionError : new Error(String(conversionError)));
   }
 });
 
@@ -95,45 +121,45 @@ const ROTATION_STEP = Math.PI / 2;
 let azimuth = Math.PI / 4;
 let cameraDistance = 3100;
 let lastTileRange = '';
-let dragging = null;
+let dragging: { id: number; groundPoint: { x: number; z: number } | null } | null = null;
 
-function longitudeToWorldX(longitude) {
+function longitudeToWorldX(longitude: number): number {
   return ((longitude + 180) / 360) * EARTH_CIRCUMFERENCE;
 }
 
-function latitudeToWorldY(latitude) {
+function latitudeToWorldY(latitude: number): number {
   const clamped = THREE.MathUtils.clamp(latitude, -85.0511, 85.0511);
   const radians = THREE.MathUtils.degToRad(clamped);
   return ((1 - Math.asinh(Math.tan(radians)) / Math.PI) / 2) * EARTH_CIRCUMFERENCE;
 }
 
-function worldToLongitude(x) {
+function worldToLongitude(x: number): number {
   const longitude = (x / EARTH_CIRCUMFERENCE) * 360 - 180;
   return ((longitude + 180) % 360 + 360) % 360 - 180;
 }
 
-function worldToLatitude(z) {
+function worldToLatitude(z: number): number {
   const normalized = THREE.MathUtils.clamp(z / EARTH_CIRCUMFERENCE, 0, 1);
   return THREE.MathUtils.radToDeg(Math.atan(Math.sinh(Math.PI * (1 - 2 * normalized))));
 }
 
-function latitudeAtTileY(y, zoom) {
+function latitudeAtTileY(y: number, zoom: number): number {
   const normalizedY = (y + 0.5) / (2 ** zoom);
   return THREE.MathUtils.radToDeg(Math.atan(Math.sinh(Math.PI * (1 - 2 * normalizedY))));
 }
 
-function maximumCameraDistance() {
+function maximumCameraDistance(): number {
   const minimumZoom = Math.min(MIN_BUILDING_TILE_ZOOM, Math.max(0, maxSourceTileZoom));
   const tileSpan = EARTH_CIRCUMFERENCE / (2 ** minimumZoom);
   const visibleSpanLimit = tileSpan * 1.22;
   return visibleSpanLimit / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
 }
 
-function clampCameraDistance(distance) {
+function clampCameraDistance(distance: number): number {
   return Math.min(maximumCameraDistance(), Math.max(500, distance));
 }
 
-function screenToGround(clientX, clientY) {
+function screenToGround(clientX: number, clientY: number): { x: number; z: number } | null {
   const rect = renderer.domElement.getBoundingClientRect();
   dragPointer.set(
     ((clientX - rect.left) / rect.width) * 2 - 1,
@@ -145,7 +171,7 @@ function screenToGround(clientX, clientY) {
   return intersection ? { x: intersection.x, z: intersection.z } : null;
 }
 
-function panMapByPixels(deltaX, deltaY) {
+function panMapByPixels(deltaX: number, deltaY: number): void {
   if (deltaX === 0 && deltaY === 0) return;
   const rect = renderer.domElement.getBoundingClientRect();
   const centerX = rect.left + rect.width / 2;
@@ -158,12 +184,12 @@ function panMapByPixels(deltaX, deltaY) {
   updateCameraAndTiles();
 }
 
-function zoomByWheelDelta(deltaY, sensitivity = 0.001) {
+function zoomByWheelDelta(deltaY: number, sensitivity = 0.001): void {
   cameraDistance = clampCameraDistance(cameraDistance * Math.exp(deltaY * sensitivity));
   updateCameraAndTiles();
 }
 
-function updateCamera() {
+function updateCamera(): void {
   const horizontal = Math.cos(FIXED_ELEVATION) * cameraDistance;
   camera.position.set(
     Math.sin(azimuth) * horizontal,
@@ -172,12 +198,14 @@ function updateCamera() {
   );
   camera.far = Math.max(50000, cameraDistance * 4 + (EARTH_CIRCUMFERENCE / (2 ** sourceTileZoom)) * 2);
   camera.updateProjectionMatrix();
-  scene.fog.near = Math.max(9000, cameraDistance * 1.8);
-  scene.fog.far = Math.max(19000, cameraDistance * 3.8);
+  if (scene.fog instanceof THREE.Fog) {
+    scene.fog.near = Math.max(9000, cameraDistance * 1.8);
+    scene.fog.far = Math.max(19000, cameraDistance * 3.8);
+  }
   camera.lookAt(0, 0, 0);
 }
 
-function updateSourceTileZoom() {
+function updateSourceTileZoom(): void {
   if (!worldReady) return;
   const viewSpan = 2 * cameraDistance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
   let nextZoom = sourceTileZoom;
@@ -193,7 +221,7 @@ function updateSourceTileZoom() {
   }
 }
 
-function updateTilePositions() {
+function updateTilePositions(): void {
   for (const record of tileGroups.values()) {
     const tileCount = 2 ** record.tileZoom;
     record.group.position.set(
@@ -207,7 +235,7 @@ function updateTilePositions() {
   tileRoot.position.set(0, 0, 0);
 }
 
-function setStatus() {
+function setStatus(): void {
   let loaded = 0;
   for (const key of desiredTileKeys) if (tileGroups.has(key)) loaded += 1;
   const wanted = desiredTileKeys.size;
@@ -219,7 +247,7 @@ function setStatus() {
   else statusElement.textContent = `WORLD ONLINE · Z${sourceTileZoom} · ${loaded} TILES`;
 }
 
-function updateReadout() {
+function updateReadout(): void {
   const longitude = worldToLongitude(cameraTarget.x);
   const latitude = worldToLatitude(cameraTarget.z);
   const latHemisphere = latitude >= 0 ? 'N' : 'S';
@@ -227,11 +255,11 @@ function updateReadout() {
   coordinatesElement.textContent = `${Math.abs(latitude).toFixed(4)}° ${latHemisphere}  /  ${Math.abs(longitude).toFixed(4)}° ${lonHemisphere}`;
 }
 
-function normalizeTileX(x, tileCount) {
+function normalizeTileX(x: number, tileCount: number): number {
   return ((x % tileCount) + tileCount) % tileCount;
 }
 
-function tileDescriptor(rawX, tileY) {
+function tileDescriptor(rawX: number, tileY: number): TileDescriptor {
   const count = 2 ** sourceTileZoom;
   const urlX = normalizeTileX(rawX, count);
   return {
@@ -243,7 +271,7 @@ function tileDescriptor(rawX, tileY) {
   };
 }
 
-function getViewportTileBounds(zoom) {
+function getViewportTileBounds(zoom: number): { minX: number; maxX: number; minY: number; maxY: number } {
   const rect = renderer.domElement.getBoundingClientRect();
   const corners = [
     [rect.left, rect.top],
@@ -271,7 +299,7 @@ function getViewportTileBounds(zoom) {
   };
 }
 
-function updateWantedTiles(force = false) {
+function updateWantedTiles(force = false): void {
   if (!worldReady) return;
   const count = 2 ** sourceTileZoom;
   const bounds = getViewportTileBounds(sourceTileZoom);
@@ -320,20 +348,20 @@ function updateWantedTiles(force = false) {
   pumpTileQueue();
 }
 
-function isDescendantTile(parent, child) {
+function isDescendantTile(parent: TileCoordinate, child: TileCoordinate): boolean {
   if (child.tileZoom <= parent.tileZoom) return false;
   const factor = 2 ** (child.tileZoom - parent.tileZoom);
   return Math.floor(child.rawX / factor) === parent.rawX
     && Math.floor(child.tileY / factor) === parent.tileY;
 }
 
-function removeTile(key, record) {
+function removeTile(key: string, record: TileRecord): void {
   tileRoot.remove(record.group);
   disposeGroup(record.group);
   tileGroups.delete(key);
 }
 
-function updateProgressiveTileSet() {
+function updateProgressiveTileSet(): void {
   if (!desiredTileKeys.size) return;
 
   // Show fetched tiles immediately. If zooming in over a 3D parent, retain its
@@ -389,7 +417,7 @@ function updateProgressiveTileSet() {
   }
 }
 
-function pumpTileQueue() {
+function pumpTileQueue(): void {
   while (activeTileRequests < TILE_STREAM_CONFIG.maxConcurrentDownloads && queuedTiles.length) {
     const descriptor = queuedTiles.shift();
     if (!desiredTileKeys.has(descriptor.key) || pendingTiles.has(descriptor.key) || tileGroups.has(descriptor.key)) continue;
@@ -409,7 +437,7 @@ function pumpTileQueue() {
   }
 }
 
-async function downloadTile(x, y, z) {
+async function downloadTile(x: number, y: number, z: number): Promise<DownloadedTile> {
   if (!tileTemplate) throw new Error('Vector tile source is not initialized');
   if (![x, y, z].every(Number.isFinite)) throw new TypeError('Tile x, y and z must be finite numbers');
 
@@ -428,9 +456,9 @@ async function downloadTile(x, y, z) {
   return { x: tileX, y: tileY, z: tileZoom, bytes: new Uint8Array(await response.arrayBuffer()) };
 }
 
-function convertTile(tileData, descriptor) {
+function convertTile(tileData: DownloadedTile, descriptor: TileDescriptor): Promise<THREE.Group> {
   const id = nextTileConversionId++;
-  return new Promise((resolve, reject) => {
+  return new Promise<THREE.Group>((resolve, reject) => {
     tileConversionJobs.set(id, { resolve, reject });
     try {
       tileWorker.postMessage({
@@ -445,9 +473,9 @@ function convertTile(tileData, descriptor) {
   });
 }
 
-function createTileGroup(meshData) {
+function createTileGroup(meshData: ConvertedTileMesh[]): THREE.Group {
   const group = new THREE.Group();
-  const materialByKey = {
+  const materialByKey: Record<string, THREE.Material> = {
     ground: materials.ground,
     'flat-ground': materials.flat.ground,
     land: materials.land,
@@ -464,7 +492,7 @@ function createTileGroup(meshData) {
     const material = materialByKey[data.materialKey];
     if (!material) throw new Error(`Unknown converted tile material: ${data.materialKey}`);
     const geometry = new THREE.BufferGeometry();
-    for (const [name, attribute] of Object.entries(data.attributes)) {
+    for (const [name, attribute] of Object.entries(data.attributes) as [string, ConvertedBufferAttribute][]) {
       geometry.setAttribute(name, new THREE.BufferAttribute(attribute.array, attribute.itemSize, attribute.normalized));
     }
     if (data.index) geometry.setIndex(new THREE.BufferAttribute(data.index.array, 1));
@@ -484,7 +512,7 @@ function createTileGroup(meshData) {
   return group;
 }
 
-async function loadTile(descriptor) {
+async function loadTile(descriptor: TileDescriptor): Promise<void> {
   const tileData = await downloadTile(descriptor.urlX, descriptor.tileY, descriptor.tileZoom);
   if (!desiredTileKeys.has(descriptor.key)) return;
   const group = await convertTile(tileData, descriptor);
@@ -501,13 +529,13 @@ async function loadTile(descriptor) {
   setStatus();
 }
 
-function disposeGroup(group) {
+function disposeGroup(group: THREE.Group): void {
   group.traverse((object) => {
-    if (object.geometry) object.geometry.dispose();
+    if (object instanceof THREE.Mesh) object.geometry.dispose();
   });
 }
 
-function updateCameraAndTiles() {
+function updateCameraAndTiles(): void {
   // Keep every tile near the origin so large Mercator coordinates never reach the GPU.
   updateSourceTileZoom();
   tileRoot.position.set(0, 0, 0);
@@ -531,12 +559,13 @@ function updateCameraAndTiles() {
   updateWantedTiles();
 }
 
-async function initializeTileSource() {
+async function initializeTileSource(): Promise<void> {
   statusElement.textContent = 'READING TILE SOURCE';
   const styleResponse = await fetch(STYLE_URL);
   if (!styleResponse.ok) throw new Error(`Style request failed: ${styleResponse.status}`);
   const style = await styleResponse.json();
-  const vectorSource = Object.values(style.sources).find((source) => source.type === 'vector' && source.url);
+  const sources = Object.values(style.sources as Record<string, { type?: string; url?: string }>);
+  const vectorSource = sources.find((source) => source.type === 'vector' && source.url);
   if (!vectorSource) throw new Error('The OpenFreeMap style has no vector source');
   const metadataResponse = await fetch(vectorSource.url);
   if (!metadataResponse.ok) throw new Error(`Tile metadata request failed: ${metadataResponse.status}`);
@@ -553,8 +582,9 @@ async function initializeTileSource() {
   updateWantedTiles(true);
 }
 
-function moveToCity(key) {
-  const city = cities[key];
+function moveToCity(key: string): void {
+  if (!(key in cities)) return;
+  const city = cities[key as keyof typeof cities];
   if (!city) return;
   cameraTarget.x = longitudeToWorldX(city.lng);
   cameraTarget.z = latitudeToWorldY(city.lat);
@@ -569,8 +599,10 @@ function moveToCity(key) {
   updateCameraAndTiles();
 }
 
-locationButtons.forEach((button) => button.addEventListener('click', () => moveToCity(button.dataset.location)));
-function rotateCamera(direction = 1) {
+locationButtons.forEach((button) => button.addEventListener('click', () => {
+  if (button.dataset.location) moveToCity(button.dataset.location);
+}));
+function rotateCamera(direction = 1): void {
   azimuth = (azimuth + direction * ROTATION_STEP + Math.PI * 2) % (Math.PI * 2);
   updateCameraAndTiles();
 }
@@ -611,7 +643,7 @@ renderer.domElement.addEventListener('pointermove', (event) => {
   dragging.groundPoint = groundPoint;
   updateCameraAndTiles();
 });
-function stopDragging(event) {
+function stopDragging(event: PointerEvent): void {
   if (!dragging || dragging.id !== event.pointerId) return;
   dragging = null;
   renderer.domElement.classList.remove('is-dragging');

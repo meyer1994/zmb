@@ -6,7 +6,8 @@
   "packageManager": "pnpm@11.25.0",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "build": "pnpm typecheck && vite build",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -15,6 +16,8 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^7.0.2",
     "vite": "^8.3.8"
   }
 }

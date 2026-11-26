@@ -16,7 +16,7 @@ export const ROAD_PALETTE = {
   bridge: '#ddc292',
 };
 
-const makeFlatMaterial = (color) => new THREE.MeshBasicMaterial({
+const makeFlatMaterial = (color: string) => new THREE.MeshBasicMaterial({
   color,
   side: THREE.DoubleSide,
   depthTest: false,

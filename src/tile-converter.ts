@@ -1,18 +1,35 @@
 import * as THREE from 'three';
 import { VectorTile } from '@mapbox/vector-tile';
+import type { VectorTileFeature, VectorTileLayer } from '@mapbox/vector-tile';
+
 import { PbfReader } from 'pbf';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BUILDING_PALETTE, LAND_PALETTE, ROAD_PALETTE, materials } from './tile-materials.js';
+import { BUILDING_PALETTE, LAND_PALETTE, ROAD_PALETTE, materials } from './tile-materials.ts';
 
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
 const TILE_EXTENT_FALLBACK = 4096;
+type TileNumericArray = Float32Array | Uint16Array | Uint32Array;
+type GeometryBuckets = Map<string, THREE.BufferGeometry[]>;
+interface TilePoint { x: number; y: number }
+interface PolygonRings { outer: TilePoint[]; holes: TilePoint[][] }
+export interface TileConversionDescriptor { tileY: number; tileZoom: number }
+export interface ConvertedBufferAttribute { array: TileNumericArray; itemSize: number; normalized: boolean }
+export interface ConvertedTileMesh {
+  attributes: Record<string, ConvertedBufferAttribute>;
+  index: { array: Uint16Array | Uint32Array } | null;
+  bounds: { center: [number, number, number]; radius: number };
+  materialKey: string;
+  isTerrain: boolean;
+  renderOrder: number;
+  baseRenderOrder: number;
+}
 
-function latitudeAtTileY(y, zoom) {
+function latitudeAtTileY(y: number, zoom: number): number {
   const normalizedY = (y + 0.5) / (2 ** zoom);
   return THREE.MathUtils.radToDeg(Math.atan(Math.sinh(Math.PI * (1 - 2 * normalizedY))));
 }
 
-function signedArea(ring) {
+function signedArea(ring: TilePoint[]): number {
   let area = 0;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
     area += ring[j].x * ring[i].y - ring[i].x * ring[j].y;
@@ -20,7 +37,7 @@ function signedArea(ring) {
   return area / 2;
 }
 
-function splitPolygonRings(rings) {
+function splitPolygonRings(rings: TilePoint[][]): PolygonRings[] {
   const polygons = [];
   let current = null;
   for (const ring of rings) {
@@ -37,13 +54,13 @@ function splitPolygonRings(rings) {
   return polygons;
 }
 
-function ringToShapePoints(ring, unitsPerPoint) {
+function ringToShapePoints(ring: TilePoint[], unitsPerPoint: number): THREE.Vector2[] {
   const points = ring.map((point) => new THREE.Vector2(point.x * unitsPerPoint, -point.y * unitsPerPoint));
   if (points.length > 1 && points[0].distanceToSquared(points[points.length - 1]) < 1e-8) points.pop();
   return points;
 }
 
-function createShape(polygon, unitsPerPoint) {
+function createShape(polygon: PolygonRings, unitsPerPoint: number): THREE.Shape | null {
   let outer = ringToShapePoints(polygon.outer, unitsPerPoint);
   if (outer.length < 3) return null;
   if (!THREE.ShapeUtils.isClockWise(outer)) outer = outer.reverse();
@@ -65,7 +82,7 @@ function createShape(polygon, unitsPerPoint) {
   return shape;
 }
 
-function polygonGeometries(rings, unitsPerPoint, height = 0, extruded = false) {
+function polygonGeometries(rings: TilePoint[][], unitsPerPoint: number, height = 0, extruded = false): THREE.BufferGeometry[] {
   const geometries = [];
   for (const polygon of splitPolygonRings(rings)) {
     const shape = createShape(polygon, unitsPerPoint);
@@ -79,7 +96,7 @@ function polygonGeometries(rings, unitsPerPoint, height = 0, extruded = false) {
   return geometries;
 }
 
-function addBucket(buckets, name, geometry) {
+function addBucket(buckets: GeometryBuckets, name: string, geometry: THREE.BufferGeometry | null): void {
   if (!geometry || geometry.getAttribute('position').count === 0) {
     geometry?.dispose();
     return;
@@ -88,7 +105,7 @@ function addBucket(buckets, name, geometry) {
   buckets.get(name).push(geometry);
 }
 
-function mergeBuckets(group, buckets, materialMap, verticalOffset = 0, renderOrder = 0, materialKey = 'water') {
+function mergeBuckets(group: THREE.Group, buckets: GeometryBuckets, materialMap: Map<string, THREE.Material>, verticalOffset = 0, renderOrder = 0, materialKey = 'water'): void {
   for (const [name, geometries] of buckets) {
     if (!geometries.length) continue;
     const merged = geometries.length === 1 ? geometries[0] : mergeGeometries(geometries, false);
@@ -105,7 +122,7 @@ function mergeBuckets(group, buckets, materialMap, verticalOffset = 0, renderOrd
   }
 }
 
-function mergeColorBuckets(group, buckets, colorByBucket, material, verticalOffset = 0, renderOrder = 0, materialKey = 'land') {
+function mergeColorBuckets(group: THREE.Group, buckets: GeometryBuckets, colorByBucket: Map<string, string> | Record<string, string>, material: THREE.Material, verticalOffset = 0, renderOrder = 0, materialKey = 'land'): void {
   const geometries = [];
   for (const [name, bucketGeometries] of buckets) {
     const colorValue = colorByBucket instanceof Map ? colorByBucket.get(name) : colorByBucket[name];
@@ -139,13 +156,15 @@ function mergeColorBuckets(group, buckets, colorByBucket, material, verticalOffs
   group.add(mesh);
 }
 
-function featureMaterialIndex(feature, index) {
+function featureMaterialIndex(feature: VectorTileFeature, index: number): number {
   let value = Number(feature.id ?? index * 31 + Number(feature.properties?.render_height ?? 0));
   value = Math.abs(Math.trunc(value));
   return value % BUILDING_PALETTE.length;
 }
 
-function getRoadStyle(properties) {
+interface RoadStyle { material: string; width: number; bridge: boolean }
+
+function getRoadStyle(properties: VectorTileFeature['properties']): RoadStyle | null {
   const category = properties.class;
   const subclass = properties.subclass;
   if (properties.brunnel === 'bridge' || category === 'bridge' || subclass === 'bridge') {
@@ -162,7 +181,7 @@ function getRoadStyle(properties) {
   return null;
 }
 
-function createRoadRibbon(lines, unitsPerPoint, width, height) {
+function createRoadRibbon(lines: TilePoint[][], unitsPerPoint: number, width: number, height: number): THREE.BufferGeometry | null {
   const positions = [];
   const uvs = [];
   const indices = [];
@@ -209,7 +228,7 @@ function createRoadRibbon(lines, unitsPerPoint, width, height) {
   return geometry;
 }
 
-function groundTile(span, flatMode) {
+function groundTile(span: number, flatMode: boolean): THREE.Mesh {
   const geometry = new THREE.PlaneGeometry(span, span);
   geometry.rotateX(-Math.PI / 2);
   geometry.translate(span / 2, -1.2, span / 2);
@@ -221,7 +240,7 @@ function groundTile(span, flatMode) {
   return mesh;
 }
 
-function buildTile(vectorTile, descriptor) {
+function buildTile(vectorTile: VectorTile, descriptor: TileConversionDescriptor): THREE.Group {
   const group = new THREE.Group();
   const tileCount = 2 ** descriptor.tileZoom;
   const span = EARTH_CIRCUMFERENCE / tileCount;
@@ -230,12 +249,12 @@ function buildTile(vectorTile, descriptor) {
   // At small vector-tile zooms there are no buildings; render land/water/roads as
   // ordered flat layers instead of relying on sub-pixel height offsets and depth precision.
   const flatMode = descriptor.tileZoom <= 12;
-  const buildingColors = new Map();
-  const waterBuckets = new Map([['water', []]]);
-  const landBuckets = new Map([['grass', []], ['park', []], ['wood', []], ['pitch', []]]);
-  const roadBuckets = new Map(Object.keys(ROAD_PALETTE).map((key) => [key, []]));
-  const buildings = new Map(BUILDING_PALETTE.map((_, index) => [`building-${index}`, []]));
-  const unitsForLayer = (layer) => span / (layer.extent || TILE_EXTENT_FALLBACK);
+  const buildingColors = new Map<string, string>();
+  const waterBuckets = new Map<string, THREE.BufferGeometry[]>([['water', []]]);
+  const landBuckets = new Map<string, THREE.BufferGeometry[]>([['grass', []], ['park', []], ['wood', []], ['pitch', []]]);
+  const roadBuckets = new Map<string, THREE.BufferGeometry[]>(Object.keys(ROAD_PALETTE).map((key): [string, THREE.BufferGeometry[]] => [key, []]));
+  const buildings = new Map<string, THREE.BufferGeometry[]>(BUILDING_PALETTE.map((_, index): [string, THREE.BufferGeometry[]] => [`building-${index}`, []]));
+  const unitsForLayer = (layer: VectorTileLayer): number => span / (layer.extent || TILE_EXTENT_FALLBACK);
 
   group.add(groundTile(span, flatMode));
 
@@ -265,7 +284,7 @@ function buildTile(vectorTile, descriptor) {
     for (let i = 0; i < landuse.length; i += 1) {
       const feature = landuse.feature(i);
       if (feature.type !== 3) continue;
-      const category = feature.properties.class;
+      const category = String(feature.properties.class ?? '');
       if (!['park', 'playground', 'pitch', 'garden', 'grass', 'recreation_ground'].includes(category)) continue;
       const bucket = category === 'pitch' ? 'pitch' : 'park';
       for (const geometry of polygonGeometries(feature.loadGeometry(), unitsForLayer(landuse))) addBucket(landBuckets, bucket, geometry);
@@ -333,25 +352,26 @@ function buildTile(vectorTile, descriptor) {
 }
 
 
-function serializeTileGroup(group) {
-  const transferables = [];
-  const meshes = group.children.map((mesh) => {
+function serializeTileGroup(group: THREE.Group): { meshes: ConvertedTileMesh[]; transferables: Transferable[] } {
+  const transferables: Transferable[] = [];
+  const meshes: ConvertedTileMesh[] = group.children.map((object) => {
+    const mesh = object as THREE.Mesh;
     const geometry = mesh.geometry;
     if (!geometry.boundingSphere) geometry.computeBoundingSphere();
-    const attributes = {};
-    for (const [name, attribute] of Object.entries(geometry.attributes)) {
+    const attributes: Record<string, { array: TileNumericArray; itemSize: number; normalized: boolean }> = {};
+    for (const [name, attribute] of Object.entries(geometry.attributes) as [string, THREE.BufferAttribute][]) {
       attributes[name] = {
-        array: attribute.array,
+        array: attribute.array as TileNumericArray,
         itemSize: attribute.itemSize,
         normalized: attribute.normalized,
       };
-      transferables.push(attribute.array.buffer);
+      transferables.push(attribute.array.buffer as ArrayBuffer);
     }
 
-    let index = null;
+    let index: { array: Uint16Array | Uint32Array } | null = null;
     if (geometry.index) {
-      index = { array: geometry.index.array };
-      transferables.push(geometry.index.array.buffer);
+      index = { array: geometry.index.array as Uint16Array | Uint32Array };
+      transferables.push(geometry.index.array.buffer as ArrayBuffer);
     }
 
     const sphere = geometry.boundingSphere;
@@ -368,7 +388,7 @@ function serializeTileGroup(group) {
   return { meshes, transferables };
 }
 
-export function convertTile(bytes, descriptor) {
+export function convertTile(bytes: ArrayBuffer, descriptor: TileConversionDescriptor): { meshes: ConvertedTileMesh[]; transferables: Transferable[] } {
   const vectorTile = new VectorTile(new PbfReader(new Uint8Array(bytes)));
   return serializeTileGroup(buildTile(vectorTile, descriptor));
 }
