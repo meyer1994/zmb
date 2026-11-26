@@ -4,6 +4,7 @@ import { tiles, type DecodedTileData } from './tiles.ts';
 import './style.css';
 
 const TILE_STREAM_CONFIG = { maxConcurrentDownloads: 6, maxCacheSize: 169 };
+const MIN_BUILDING_ZOOM = 13;
 const cities = {
   'san-francisco': { lng: -122.405, lat: 37.789 },
   lisbon: { lng: -9.1393, lat: 38.7223 },
@@ -56,6 +57,19 @@ let tileTemplate = '';
 
 function tileKey(tile: TileCoordinate): string { return `${tile.z}/${tile.x}/${tile.y}`; }
 
+function updateSourceZoom(): void {
+  const minimumZoom = Math.min(MIN_BUILDING_ZOOM, sourceMaxZoom);
+  const visibleSpan = 2 * cameraController.cameraDistance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  let nextZoom = sourceZoom;
+  while (nextZoom > minimumZoom && visibleSpan > cameraController.tileSpan(nextZoom) * 2.8) nextZoom -= 1;
+  while (nextZoom < sourceMaxZoom && visibleSpan < cameraController.tileSpan(nextZoom + 1) * 1.15) nextZoom += 1;
+  nextZoom = THREE.MathUtils.clamp(nextZoom, minimumZoom, sourceMaxZoom);
+  if (nextZoom !== sourceZoom) {
+    sourceZoom = nextZoom;
+    lastStreamKey = '';
+  }
+}
+
 function updateReadout(): void {
   const { lng, lat } = cameraController.coordinates();
   const latHemisphere = lat >= 0 ? 'N' : 'S';
@@ -65,6 +79,7 @@ function updateReadout(): void {
 
 function updateWantedTiles(force = false): void {
   if (!tileTemplate) return;
+  updateSourceZoom();
   const center = cameraController.worldToTile(sourceZoom);
   const distanceInTiles = cameraController.cameraDistance / cameraController.tileSpan(sourceZoom);
   const radius = THREE.MathUtils.clamp(Math.ceil(distanceInTiles * 0.65) + 1, 2, 6);

@@ -27,4 +27,5 @@ pnpm preview
 - Vector tile metadata and building geometry come from [OpenFreeMap](https://openfreemap.org/) and [OpenStreetMap](https://www.openstreetmap.org/copyright).
 - `src/tiles.ts` fetches vector tiles and extracts extruded building geometry plus water/grass polygon rings. `src/camera.ts` manages the damped camera and normalized Web Mercator coordinates; `src/main.ts` rasterizes ground colors into tile textures and renders the Three.js scene.
 - Tile coordinates use the normalized Web Mercator world convention: `floor(worldX * 2^z)`, `floor(worldY * 2^z)`. X is kept unwrapped for continuous panning and normalized for tile requests; Y is clamped to the valid world range.
+- Tile detail drops from the source maximum to z13 when zoomed out; z13 is the coarsest building level in this source.
 - Buildings are extruded from their vector-tile polygon footprints, including interior rings, with vertical heights exaggerated 3× for legibility. Roads and simulation features have been removed.

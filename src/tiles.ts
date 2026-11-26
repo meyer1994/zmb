@@ -1,4 +1,4 @@
-import earcut from 'earcut';
+import earcut, { flatten as flattenRings } from 'earcut';
 import { VectorTile } from '@mapbox/vector-tile';
 import type { VectorTileFeature, VectorTileLayer } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
@@ -22,7 +22,6 @@ interface TilePoint { x: number; y: number }
 interface PolygonRings { outer: TilePoint[]; holes: TilePoint[][] }
 interface FloorAccumulator { polygons: number[][][] }
 interface BuildingAccumulator { positions: number[]; colors: number[]; indices: number[] }
-type Point2 = [number, number];
 type Point3 = [number, number, number];
 
 function signedArea(ring: TilePoint[]): number {
@@ -123,15 +122,18 @@ function appendExtrudedPolygon(
   for (const polygon of splitPolygonRings(rings)) {
     const polygonRings = [polygon.outer, ...polygon.holes].map(withoutClosingPoint).filter((ring) => ring.length >= 3);
     if (!polygonRings.length) continue;
-    const flat: number[] = [];
-    const holes: number[] = [];
+    const coordinates = polygonRings.map((ring) => ring.map((point) => [
+      (point.x / extent) * tileSpan,
+      (point.y / extent) * tileSpan,
+    ]));
     const ringStarts: number[] = [];
-    for (let ringIndex = 0; ringIndex < polygonRings.length; ringIndex += 1) {
-      if (ringIndex) holes.push(flat.length / 2);
-      ringStarts.push(flat.length / 2);
-      for (const point of polygonRings[ringIndex]) flat.push((point.x / extent) * tileSpan, (point.y / extent) * tileSpan);
+    let vertexCount = 0;
+    for (const ring of coordinates) {
+      ringStarts.push(vertexCount);
+      vertexCount += ring.length;
     }
-    const triangles = earcut(flat, holes, 2);
+    const { vertices: flat, holes, dimensions } = flattenRings(coordinates);
+    const triangles = earcut(flat, holes, dimensions);
     if (!triangles.length) continue;
 
     const vertexOffset = accumulator.positions.length / 3;
@@ -144,13 +146,12 @@ function appendExtrudedPolygon(
     }
 
     for (let i = 0; i < triangles.length; i += 3) {
-      appendIndexedFace(
-        accumulator,
-        vertexOffset + triangles[i] * 2 + 1,
-        vertexOffset + triangles[i + 1] * 2 + 1,
-        vertexOffset + triangles[i + 2] * 2 + 1,
-        [0, 1, 0],
-      );
+      const a = triangles[i];
+      const b = triangles[i + 1];
+      const c = triangles[i + 2];
+      // Reuse earcut's hole-aware triangulation for both closed end caps.
+      appendIndexedFace(accumulator, vertexOffset + a * 2 + 1, vertexOffset + b * 2 + 1, vertexOffset + c * 2 + 1, [0, 1, 0]);
+      appendIndexedFace(accumulator, vertexOffset + a * 2, vertexOffset + b * 2, vertexOffset + c * 2, [0, -1, 0]);
     }
 
     for (let ringIndex = 0; ringIndex < polygonRings.length; ringIndex += 1) {
