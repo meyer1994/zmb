@@ -13,6 +13,7 @@ export interface MeshGeometryData { positions: Float32Array; colors: Float32Arra
 export interface BuildingGeometryData extends MeshGeometryData {
   vertexRanges: Uint32Array;
   faceRanges: Uint32Array;
+  footprints: Float32Array[][];
 }
 export interface DecodedTileData {
   buildings: BuildingGeometryData;
@@ -147,7 +148,7 @@ function appendExtrudedPolygon(
   base: number,
   height: number,
   color: [number, number, number],
-  onPolygon: (vertexStart: number, vertexEnd: number, faceStart: number, faceEnd: number) => void,
+  onPolygon: (vertexStart: number, vertexEnd: number, faceStart: number, faceEnd: number, rings: number[][][]) => void,
 ): void {
   for (const polygon of splitPolygonRings(rings)) {
     const polygonVertexStart = accumulator.positions.length / 3;
@@ -208,7 +209,7 @@ function appendExtrudedPolygon(
         appendIndexedFace(accumulator, bottomA, topB, bottomB, normal);
       }
     }
-    onPolygon(polygonVertexStart, accumulator.positions.length / 3, polygonFaceStart, accumulator.indices.length / 3);
+    onPolygon(polygonVertexStart, accumulator.positions.length / 3, polygonFaceStart, accumulator.indices.length / 3, coordinates);
   }
 }
 
@@ -292,6 +293,7 @@ export class TileDecoder {
     const accumulator: BuildingAccumulator = { positions: [], colors: [], indices: [] };
     const vertexRanges: number[] = [];
     const faceRanges: number[] = [];
+    const footprints: Float32Array[][] = [];
     if (layer) {
       const extent = layer.extent || FALLBACK_EXTENT;
       for (let i = 0; i < layer.length; i += 1) {
@@ -311,9 +313,10 @@ export class TileDecoder {
         const base = Math.max(0, Math.min(300, baseMeters) * context.metersToWorldScale * BUILDING_HEIGHT_EXAGGERATION);
         const heightTint = Math.min(1, height / 15);
         const color: [number, number, number] = [0.83 - heightTint * 0.18, 0.76 - heightTint * 0.15, 0.66 - heightTint * 0.12];
-        appendExtrudedPolygon(accumulator, rings, extent, context.tileSpan, base, height, color, (vertexStart, vertexEnd, faceStart, faceEnd) => {
+        appendExtrudedPolygon(accumulator, rings, extent, context.tileSpan, base, height, color, (vertexStart, vertexEnd, faceStart, faceEnd, polygonRings) => {
           vertexRanges.push(vertexStart, vertexEnd);
           faceRanges.push(faceStart, faceEnd);
+          footprints.push(polygonRings.map((ring) => new Float32Array(ring.flat())));
         });
       }
     }
@@ -323,6 +326,7 @@ export class TileDecoder {
       indices: new Uint32Array(accumulator.indices),
       vertexRanges: new Uint32Array(vertexRanges),
       faceRanges: new Uint32Array(faceRanges),
+      footprints,
     };
   }
 

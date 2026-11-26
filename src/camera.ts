@@ -35,6 +35,7 @@ export class CameraController extends TypedEmitter<CameraEvents> {
   }
 
   get worldCenter(): Readonly<WorldCoordinate> { return this.desiredTarget; }
+  get renderedWorldCenter(): Readonly<WorldCoordinate> { return this.target; }
   get cameraDistance(): number { return this.desiredDistance; }
   get tileZoomLevel(): number { return this.tileZoom; }
 

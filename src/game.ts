@@ -1,6 +1,7 @@
 import { Timer } from 'three';
 import { CameraController, DEFAULT_CAMERA_DISTANCE } from './camera.ts';
 import { CameraInput } from './inputs.ts';
+import { Simulation } from './simulation.ts';
 import { TileLoader } from './tiles.ts';
 import { World } from './world.ts';
 
@@ -18,6 +19,7 @@ export class Game {
   private camera!: CameraController;
   private inputs!: CameraInput;
   private loader!: TileLoader;
+  private simulation!: Simulation;
   private readonly timer = new Timer();
   private initialized = false;
   private running = false;
@@ -36,6 +38,7 @@ export class Game {
     this.camera = new CameraController(this.world.camera);
     this.inputs = new CameraInput(this.world.camera, this.root);
     this.loader = new TileLoader();
+    this.simulation = new Simulation(this.world.scene, this.camera);
     this.world.updateCamera(this.camera);
 
     this.inputs.on('input:pan', ({ x, z }) => this.camera.panByGroundDelta(x, z));
@@ -49,8 +52,14 @@ export class Game {
     this.camera.on('update:lnglat', (coordinates) => this.updateCoordinateReadout(coordinates));
     this.camera.on('update', (camera) => this.world.updateCamera(camera));
 
-    this.loader.on('tile:loaded', (tile) => this.world.update(tile));
-    this.loader.on('tile:removed', (key) => this.world.remove(key));
+    this.loader.on('tile:loaded', (tile) => {
+      this.world.update(tile);
+      this.simulation.addTile(tile);
+    });
+    this.loader.on('tile:removed', (key) => {
+      this.world.remove(key);
+      this.simulation.removeTile(key);
+    });
     this.loader.on('tiles:view', (view) => this.world.setTileView(view));
 
     document.querySelectorAll<HTMLButtonElement>('.location-chip').forEach((button) => {
@@ -80,6 +89,7 @@ export class Game {
       const dt = Math.min(this.timer.getDelta(), 0.05);
       this.inputs.update(dt);
       this.camera.update(dt);
+      this.simulation.update(dt);
       this.world.render();
     });
   }
@@ -96,6 +106,7 @@ export class Game {
     const city = cities[key];
     this.camera.setCenter(city.lng, city.lat);
     this.camera.setDistance(DEFAULT_CAMERA_DISTANCE);
+    this.simulation?.setCenter(this.camera.worldCenter.x, this.camera.worldCenter.y);
     document.querySelectorAll<HTMLButtonElement>('.location-chip').forEach((button) => {
       const selected = button.dataset.location === key;
       button.classList.toggle('is-active', selected);
