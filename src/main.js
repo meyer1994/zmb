@@ -7,8 +7,11 @@ import './style.css';
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
 const TILE_EXTENT_FALLBACK = 4096;
-const TILE_RADIUS = 2;
-const TILE_CONCURRENCY = 6;
+// Buffer sizes are tile rings around the camera's center tile.
+const TILE_STREAM_CONFIG = {
+  buffer: { x: 2, y: 2 },
+  maxConcurrentDownloads: 6,
+};
 const MIN_BUILDING_TILE_ZOOM = 14;
 const TRACKPAD_PAN_SENSITIVITY = 0.55;
 const TRACKPAD_PINCH_SENSITIVITY = 0.0018;
@@ -268,10 +271,10 @@ function updateWantedTiles(force = false) {
   lastCenterTile = centerKey;
 
   const wanted = new Map();
-  for (let dy = -TILE_RADIUS; dy <= TILE_RADIUS; dy += 1) {
+  for (let dy = -TILE_STREAM_CONFIG.buffer.y; dy <= TILE_STREAM_CONFIG.buffer.y; dy += 1) {
     const tileY = centerY + dy;
     if (tileY < 0 || tileY >= count) continue;
-    for (let dx = -TILE_RADIUS; dx <= TILE_RADIUS; dx += 1) {
+    for (let dx = -TILE_STREAM_CONFIG.buffer.x; dx <= TILE_STREAM_CONFIG.buffer.x; dx += 1) {
       const descriptor = tileDescriptor(centerX + dx, tileY);
       wanted.set(descriptor.key, descriptor);
     }
@@ -374,7 +377,7 @@ function updateProgressiveTileSet() {
 }
 
 function pumpTileQueue() {
-  while (activeTileRequests < TILE_CONCURRENCY && queuedTiles.length) {
+  while (activeTileRequests < TILE_STREAM_CONFIG.maxConcurrentDownloads && queuedTiles.length) {
     const descriptor = queuedTiles.shift();
     if (!desiredTileKeys.has(descriptor.key) || pendingTiles.has(descriptor.key) || tileGroups.has(descriptor.key)) continue;
     pendingTiles.add(descriptor.key);
@@ -393,17 +396,34 @@ function pumpTileQueue() {
   }
 }
 
-async function loadTile(descriptor) {
+async function downloadTile(x, y, z) {
+  if (!tileTemplate) throw new Error('Vector tile source is not initialized');
+  if (![x, y, z].every(Number.isFinite)) throw new TypeError('Tile x, y and z must be finite numbers');
+
+  const tileZoom = Math.min(maxSourceTileZoom, Math.max(0, Math.floor(z)));
+  const count = 2 ** tileZoom;
+  const tileX = normalizeTileX(Math.floor(x), count);
+  const tileY = Math.floor(y);
+  if (tileY < 0 || tileY >= count) throw new RangeError(`Tile y=${tileY} is outside zoom ${tileZoom}`);
+
   const url = tileTemplate
-    .replace('{z}', String(descriptor.tileZoom))
-    .replace('{x}', String(descriptor.urlX))
-    .replace('{y}', String(descriptor.tileY));
+    .replace('{z}', String(tileZoom))
+    .replace('{x}', String(tileX))
+    .replace('{y}', String(tileY));
   const response = await fetch(url);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!response.ok) throw new Error(`HTTP ${response.status} for tile ${tileZoom}/${tileX}/${tileY}`);
+  return { x: tileX, y: tileY, z: tileZoom, bytes: new Uint8Array(await response.arrayBuffer()) };
+}
+
+function convertTile(tileData) {
+  const vectorTile = new VectorTile(new PbfReader(tileData.bytes));
+  return buildTile(vectorTile, { tileY: tileData.y, tileZoom: tileData.z });
+}
+
+async function loadTile(descriptor) {
+  const tileData = await downloadTile(descriptor.urlX, descriptor.tileY, descriptor.tileZoom);
   if (!desiredTileKeys.has(descriptor.key)) return;
-  const vectorTile = new VectorTile(new PbfReader(bytes));
-  const group = buildTile(vectorTile, descriptor);
+  const group = convertTile(tileData);
   if (!desiredTileKeys.has(descriptor.key)) {
     disposeGroup(group);
     return;
