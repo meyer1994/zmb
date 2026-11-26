@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { CameraController, TileCoordinate } from './camera.ts';
-import type { DecodedTileData, LoadedTile, TileLoader, TileView } from './tiles.ts';
+import type { DecodedTileData, LoadedTile, TileView } from './tiles.ts';
 
 interface RenderedTile extends TileCoordinate {
   key: string;
@@ -41,6 +41,7 @@ export class World {
   private desiredKeys = new Set<string>();
   private sourceZoom = 14;
   private hoveredBuilding: { tileKey: string; index: number; originalColors: Float32Array } | null = null;
+  private readonly clock = new THREE.Clock();
 
   constructor(root: HTMLElement) {
     this.scene.background = new THREE.Color('#dce3d5');
@@ -66,35 +67,18 @@ export class World {
     this.canvas.addEventListener('pointerdown', this.clearBuildingHover);
   }
 
-  connect(camera: CameraController, tiles: TileLoader): void {
+  updateCamera(camera: CameraController): void {
     this.cameraController = camera;
-    camera.on('change', this.updateTilePositions);
-    tiles.on('viewChanged', this.onTileViewChanged);
-    tiles.on('tileLoaded', this.onTileLoaded);
-    tiles.on('tileRemoved', this.onTileRemoved);
+    this.updateTilePositions();
   }
 
-  resize(width: number, height: number): void {
-    this.cameraController?.resize(width, height);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-    this.renderer.setSize(width, height);
-  }
-
-  render(): void {
-    if (this.scene.fog instanceof THREE.Fog && this.cameraController) {
-      this.scene.fog.near = this.cameraController.cameraDistance * 5;
-      this.scene.fog.far = this.cameraController.cameraDistance * 24;
-    }
-    this.renderer.render(this.scene, this.camera);
-  }
-
-  private readonly onTileViewChanged = (view: TileView): void => {
+  setTileView(view: TileView): void {
     this.sourceZoom = view.zoom;
     this.desiredKeys = new Set(view.desiredKeys);
     this.updateTileVisibility();
-  };
+  }
 
-  private readonly onTileLoaded = (tile: LoadedTile): void => {
+  update(tile: LoadedTile): void {
     const camera = this.cameraController;
     if (!camera) return;
     const group = this.makeTileGroup(tile.data, tile.z);
@@ -110,9 +94,9 @@ export class World {
       buildingFaceRanges: tile.data.buildings.faceRanges,
     });
     this.updateTileVisibility();
-  };
+  }
 
-  private readonly onTileRemoved = (key: string): void => {
+  remove(key: string): void {
     const tile = this.tileGroups.get(key);
     if (!tile) return;
     if (this.hoveredBuilding?.tileKey === key) this.clearBuildingHover();
@@ -120,13 +104,40 @@ export class World {
     this.disposeTile(tile.group);
     this.tileGroups.delete(key);
     this.updateTileVisibility();
-  };
+  }
 
-  private readonly updateTilePositions = (): void => {
+  resize(width: number, height: number): void {
+    this.cameraController?.resize(width, height);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this.renderer.setSize(width, height);
+  }
+
+  start(update: (dt: number) => void): void {
+    this.clock.start();
+    this.renderer.setAnimationLoop(() => {
+      update(Math.min(this.clock.getDelta(), 0.05));
+      this.render();
+    });
+  }
+
+  stop(): void {
+    this.renderer.setAnimationLoop(null);
+    this.clock.stop();
+  }
+
+  render(): void {
+    if (this.scene.fog instanceof THREE.Fog && this.cameraController) {
+      this.scene.fog.near = this.cameraController.cameraDistance * 5;
+      this.scene.fog.far = this.cameraController.cameraDistance * 24;
+    }
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private updateTilePositions(): void {
     const camera = this.cameraController;
     if (!camera) return;
     for (const tile of this.tileGroups.values()) tile.group.position.copy(camera.tilePosition(tile));
-  };
+  }
 
   private updateTileVisibility(): void {
     let loadedCount = 0;

@@ -43,9 +43,6 @@ button, a { color: inherit; font: inherit; }
 .brand { display: flex; align-items: center; gap: 7px; color: #344137; font: 500 9px var(--mono); letter-spacing: 0.08em; white-space: nowrap; }
 .brand i { color: var(--muted); font-style: normal; }
 .status-mark { display: grid; width: 19px; height: 19px; place-items: center; border: 1px solid #80917a; border-radius: 3px; color: #53694e; font-size: 11px; }
-.connection { display: flex; align-items: center; gap: 7px; color: #58665a; font: 8px var(--mono); letter-spacing: 0.05em; white-space: nowrap; }
-.connection-dot { width: 7px; height: 7px; border-radius: 50%; background: #c49132; }
-.connection-dot.is-online { background: #4c9b57; box-shadow: 0 0 0 3px rgba(76, 155, 87, 0.12); }
 .map-readout { display: flex; flex-direction: column; gap: 3px; padding-left: 12px; border-left: 1px solid var(--border); color: #718071; font: 8px var(--mono); white-space: nowrap; }
 .map-readout b { color: #344137; font-weight: 500; }
 
@@ -70,7 +67,6 @@ button, a { color: inherit; font: inherit; }
 @media (max-width: 700px) {
   .status-panel { top: 9px; left: 9px; gap: 8px; padding: 7px; }
   .brand { font-size: 7px; }
-  .connection { font-size: 7px; }
   .map-readout { padding-left: 7px; font-size: 7px; }
   .location-picker { top: 52px; left: 9px; }
   .location-chip { padding: 6px; font-size: 7px; }
@@ -81,6 +77,5 @@ button, a { color: inherit; font: inherit; }
 @media (max-width: 460px) {
   .status-panel { max-width: calc(100vw - 18px); }
   .map-readout { display: none; }
-  .connection { margin-left: auto; }
   .location-chip { font-size: 6px; }
 }

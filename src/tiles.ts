@@ -1,8 +1,8 @@
 import earcut, { flatten as flattenRings } from 'earcut';
 import { LRUCache } from 'lru-cache';
 import { TypedEmitter } from 'tiny-typed-emitter';
+import { WORLD_SIZE } from './camera.ts';
 import simplify from 'simplify-js';
-import type { CameraController } from './camera.ts';
 import { VectorTile } from '@mapbox/vector-tile';
 import type { VectorTileFeature, VectorTileLayer } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
@@ -25,13 +25,11 @@ export interface DecodedTileData {
 }
 export interface LoadedTile extends TileCoordinate { key: string; data: DecodedTileData }
 export interface TileView { zoom: number; desiredKeys: string[] }
-export interface TileStatus { ready: boolean; zoom: number; loaded: number; requested: number }
+export interface CameraWorldPosition { x: number; y: number; z: number }
 export interface TileLoaderEvents {
-  tileLoaded: (tile: LoadedTile) => void;
-  tileRemoved: (key: string) => void;
-  viewChanged: (view: TileView) => void;
-  status: (status: TileStatus) => void;
-  tileError: (detail: { tile: TileCoordinate; error: Error }) => void;
+  'tile:loaded': (tile: LoadedTile) => void;
+  'tile:removed': (key: string) => void;
+  'tiles:view': (view: TileView) => void;
 }
 
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
@@ -407,19 +405,29 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
   private desiredKeys = new Set<string>();
   private lastStreamKey = '';
   private ready = false;
-  private readonly onCameraChange = (): void => this.updateWantedTiles();
+  private centerTile: TileCoordinate = { x: 8192, y: 8192, z: 14 };
+  private cameraDistance = 200;
 
-  constructor(private readonly camera: CameraController) {
+  constructor() {
     super();
     this.cache = new LRUCache<string, LoadedTile>({
       max: TILE_STREAM_CONFIG.maxCacheSize,
-      dispose: (tile) => this.emit('tileRemoved', tile.key),
+      dispose: (tile) => this.emit('tile:removed', tile.key),
     });
-    camera.on('change', this.onCameraChange);
   }
 
-  async initialize(): Promise<void> {
-    this.emitStatus();
+  /** Set the current canonical/unwrapped XYZ tile center. */
+  load(x: number, y: number, z: number): void {
+    this.setCenterTile(x, y, z);
+    this.updateWantedTiles();
+  }
+
+  updateCameraDistance(distance: number): void {
+    this.cameraDistance = clamp(distance, 3, 900);
+    this.updateWantedTiles();
+  }
+
+  async initialize(): Promise<number> {
     const styleResponse = await fetch('https://tiles.openfreemap.org/styles/liberty');
     if (!styleResponse.ok) throw new Error(`Style request failed (${styleResponse.status})`);
     const style = await styleResponse.json() as { sources: Record<string, { type?: string; url?: string }> };
@@ -434,32 +442,19 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
     const advertisedMaxZoom = Number(metadata.maxzoom ?? TILE_STREAM_CONFIG.maxBuildingZoom);
     this.sourceMaxZoom = Math.min(TILE_STREAM_CONFIG.maxBuildingZoom, Math.max(0,
       Number.isFinite(advertisedMaxZoom) ? Math.floor(advertisedMaxZoom) : TILE_STREAM_CONFIG.maxBuildingZoom));
-    this.sourceZoom = this.sourceMaxZoom;
+    this.setCenterTile(this.centerTile.x, this.centerTile.y, this.centerTile.z);
     this.ready = true;
     this.lastStreamKey = '';
     this.updateWantedTiles(true);
+    return this.sourceMaxZoom;
   }
 
   private tileKey(tile: TileCoordinate): string { return `${tile.z}/${tile.x}/${tile.y}`; }
 
-  private updateSourceZoom(): void {
-    const minimumZoom = Math.min(TILE_STREAM_CONFIG.minBuildingZoom, this.sourceMaxZoom);
-    const visibleSpan = 2 * this.camera.cameraDistance * Math.tan(this.camera.camera.fov * Math.PI / 360);
-    let nextZoom = this.sourceZoom;
-    while (nextZoom > minimumZoom && visibleSpan > this.camera.tileSpan(nextZoom) * 2.8) nextZoom -= 1;
-    while (nextZoom < this.sourceMaxZoom && visibleSpan < this.camera.tileSpan(nextZoom + 1) * 1.15) nextZoom += 1;
-    nextZoom = clamp(nextZoom, minimumZoom, this.sourceMaxZoom);
-    if (nextZoom !== this.sourceZoom) {
-      this.sourceZoom = nextZoom;
-      this.lastStreamKey = '';
-    }
-  }
-
   private updateWantedTiles(force = false): void {
     if (!this.ready) return;
-    this.updateSourceZoom();
-    const center = this.camera.worldToTile(this.sourceZoom);
-    const distanceInTiles = this.camera.cameraDistance / this.camera.tileSpan(this.sourceZoom);
+    const center = this.centerTile;
+    const distanceInTiles = this.cameraDistance / this.tileSpan(this.sourceZoom);
     const radius = clamp(Math.ceil(distanceInTiles * 0.65) + 1, 2, 6);
     const streamKey = `${this.sourceZoom}/${center.x}/${center.y}/${radius}`;
     if (!force && streamKey === this.lastStreamKey) return;
@@ -474,7 +469,7 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
       }
     }
     this.desiredKeys = new Set(wanted.keys());
-    this.emit('viewChanged', { zoom: this.sourceZoom, desiredKeys: [...this.desiredKeys] });
+    this.emit('tiles:view', { zoom: this.sourceZoom, desiredKeys: [...this.desiredKeys] });
     for (const key of [...this.queuedKeys]) {
       if (!this.desiredKeys.has(key)) this.queuedKeys.delete(key);
     }
@@ -487,7 +482,6 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
       this.queuedKeys.add(key);
     }
     this.evictTiles(center);
-    this.emitStatus();
     this.pumpQueue();
   }
 
@@ -509,12 +503,10 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
       this.inflight.add(key);
       this.activeDownloads += 1;
       void this.loadTile(tile).catch((cause: unknown) => {
-        const error = cause instanceof Error ? cause : new Error(String(cause));
-        this.emit('tileError', { tile, error });
+        console.warn(`Could not fetch/decode tile ${this.tileKey(tile)}`, cause);
       }).finally(() => {
         this.inflight.delete(key);
         this.activeDownloads -= 1;
-        this.emitStatus();
         this.pumpQueue();
       });
     }
@@ -527,13 +519,28 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
     const loaded: LoadedTile = { ...tile, key, data: this.decoder.decode(bytes, tile) };
     if (!this.desiredKeys.has(key)) return;
     this.cache.set(key, loaded);
-    this.emit('tileLoaded', loaded);
-    this.evictTiles(this.camera.worldToTile(this.sourceZoom));
-    this.emitStatus();
+    this.emit('tile:loaded', loaded);
+    this.evictTiles(this.centerTile);
   }
 
+  private setCenterTile(x: number, y: number, requestedZoom: number): void {
+    const inputZoom = Math.max(0, Math.floor(requestedZoom));
+    const zoom = Math.min(inputZoom, this.sourceMaxZoom);
+    const scale = 2 ** (inputZoom - zoom);
+    const count = 2 ** zoom;
+    this.sourceZoom = zoom;
+    this.centerTile = {
+      x: Math.floor(x / scale),
+      y: clamp(Math.floor(y / scale), 0, count - 1),
+      z: zoom,
+    };
+    this.lastStreamKey = '';
+  }
+
+  private tileSpan(zoom: number): number { return WORLD_SIZE / (2 ** zoom); }
+
   private evictTiles(center: TileCoordinate): void {
-    const keepRadius = clamp(Math.ceil((this.camera.cameraDistance / this.camera.tileSpan(this.sourceZoom)) * 0.65) + 2, 3, 7);
+    const keepRadius = clamp(Math.ceil((this.cameraDistance / this.tileSpan(this.sourceZoom)) * 0.65) + 2, 3, 7);
     const complete = this.desiredKeys.size > 0 && [...this.desiredKeys].every((key) => this.cache.has(key));
     for (const [key, tile] of [...this.cache.entries()]) {
       if (complete) {
@@ -547,8 +554,4 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
     }
   }
 
-  private emitStatus(): void {
-    const loaded = [...this.desiredKeys].filter((key) => this.cache.has(key)).length;
-    this.emit('status', { ready: this.ready, zoom: this.sourceZoom, loaded, requested: this.desiredKeys.size });
-  }
 }

@@ -26,7 +26,7 @@ pnpm preview
 ## Notes
 
 - Vector tile metadata and building geometry come from [OpenFreeMap](https://openfreemap.org/) and [OpenStreetMap](https://www.openstreetmap.org/copyright).
-- `src/camera.ts` manages the damped camera and normalized Web Mercator coordinates, emitting typed state events. `TileLoader` in `src/tiles.ts` listens to camera changes, streams/caches tiles, and emits decoded tile events. `src/world.ts` subscribes to those events and owns Three.js rendering; `src/main.ts` wires the classes and UI.
+- `src/camera.ts` manages the damped camera and emits typed `update:xyz`, `update:lnglat`, and `update` events. `TileLoader` in `src/tiles.ts` accepts unwrapped XYZ tile centers, streams/caches tiles, and emits decoded tile events. `src/world.ts` renders the Three.js scene; `src/main.ts` wires camera events to the loader and tile events to the world.
 - Tile coordinates use the normalized Web Mercator world convention: `floor(worldX * 2^z)`, `floor(worldY * 2^z)`. X is kept unwrapped for continuous panning and normalized for tile requests; Y is clamped to the valid world range.
 - Tile detail drops from the source maximum to z13 when zoomed out; z13 is the coarsest building level in this source. Tile decoding simplifies rings with `simplify-js`; floor colors are rasterized into per-tile textures.
 - Buildings are extruded from their vector-tile polygon footprints, including interior rings, with vertical heights exaggerated 3× for legibility. Streets and paths are painted onto the floor texture with separate colors, and bridges use a darker road color. Simulation features are not rendered.

@@ -4,8 +4,6 @@ import { World } from './world.ts';
 import './style.css';
 
 const worldElement = document.querySelector<HTMLElement>('#world')!;
-const statusElement = document.querySelector<HTMLElement>('#world-status')!;
-const tileCountElement = document.querySelector<HTMLElement>('#tile-count')!;
 const coordinatesElement = document.querySelector<HTMLElement>('#coordinates')!;
 const cityButtons = [...document.querySelectorAll<HTMLButtonElement>('.location-chip')];
 
@@ -18,11 +16,20 @@ type CityKey = keyof typeof cities;
 
 const world = new World(worldElement);
 const camera = new CameraController(world.camera, world.canvas);
-const tiles = new TileLoader(camera);
-world.connect(camera, tiles);
+const tiles = new TileLoader();
+world.updateCamera(camera);
 
-function updateCoordinateReadout(): void {
-  const { lng, lat } = camera.coordinates();
+camera.on('update:xyz', ({ x, y, z }) => tiles.load(x, y, z));
+camera.on('update:lnglat', updateCoordinateReadout);
+camera.on('update', (updatedCamera) => {
+  world.updateCamera(updatedCamera);
+  tiles.updateCameraDistance(updatedCamera.cameraDistance);
+});
+tiles.on('tile:loaded', (tile) => world.update(tile));
+tiles.on('tile:removed', (key) => world.remove(key));
+tiles.on('tiles:view', (view) => world.setTileView(view));
+function updateCoordinateReadout(coordinates = camera.coordinates()): void {
+  const { lng, lat } = coordinates;
   const latHemisphere = lat >= 0 ? 'N' : 'S';
   const lonHemisphere = lng >= 0 ? 'E' : 'W';
   coordinatesElement.textContent = `${Math.abs(lat).toFixed(4)}° ${latHemisphere} / ${Math.abs(lng).toFixed(4)}° ${lonHemisphere}`;
@@ -45,33 +52,13 @@ cityButtons.forEach((button) => button.addEventListener('click', () => {
   if (button.dataset.location && button.dataset.location in cities) setCity(button.dataset.location as CityKey);
 }));
 
-camera.on('change', updateCoordinateReadout);
-tiles.on('status', ({ ready, zoom, loaded, requested }) => {
-  tileCountElement.textContent = String(loaded).padStart(2, '0');
-  document.querySelector('.connection-dot')?.classList.toggle('is-online', loaded > 0);
-  statusElement.textContent = !ready
-    ? 'CONNECTING TO OPENFREEMAP'
-    : loaded < requested
-      ? `LOADING MAP · ${loaded}/${requested}`
-      : `MAP ONLINE · Z${zoom}`;
-});
-tiles.on('tileError', ({ tile, error }) => {
-  console.warn(`Could not load map tile ${tile.z}/${tile.x}/${tile.y}`, error);
-});
-
 window.addEventListener('resize', () => world.resize(window.innerWidth, window.innerHeight));
 
 setCity('san-francisco');
-let previousFrame = performance.now();
-function animate(now: number): void {
-  requestAnimationFrame(animate);
-  const dt = Math.min((now - previousFrame) / 1000, 0.05);
-  previousFrame = now;
-  camera.update(dt);
-  world.render();
-}
-requestAnimationFrame(animate);
-void tiles.initialize().catch((error: unknown) => {
-  console.error('Could not initialize OpenFreeMap tiles:', error);
-  statusElement.textContent = 'TILE SOURCE UNAVAILABLE';
-});
+const initialTile = camera.worldToTile(camera.tileZoomLevel);
+tiles.load(initialTile.x, initialTile.y, initialTile.z);
+tiles.updateCameraDistance(camera.cameraDistance);
+world.start((dt) => camera.update(dt));
+void tiles.initialize()
+  .then((maxZoom) => camera.setTileZoomRange(Math.min(13, maxZoom), maxZoom))
+  .catch((error: unknown) => console.error('Could not initialize OpenFreeMap tiles:', error));

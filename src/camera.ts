@@ -9,19 +9,11 @@ export const WORLD_SIZE = EARTH_CIRCUMFERENCE * WORLD_SCALE;
 
 export interface TileCoordinate { x: number; y: number; z: number }
 export interface WorldCoordinate { x: number; y: number }
-export interface CameraState {
-  center: WorldCoordinate;
-  position: THREE.Vector3;
-  distance: number;
-  yaw: number;
-  pitch: number;
-}
+export interface CameraLngLat { lng: number; lat: number }
 export interface CameraControllerEvents {
-  position: (position: THREE.Vector3) => void;
-  center: (center: WorldCoordinate) => void;
-  zoom: (distance: number) => void;
-  orientation: (yaw: number, pitch: number) => void;
-  change: (state: CameraState) => void;
+  'update:xyz': (tile: TileCoordinate) => void;
+  'update:lnglat': (position: CameraLngLat) => void;
+  update: (camera: CameraController) => void;
 }
 interface DragState {
   pointerId: number;
@@ -46,6 +38,9 @@ export class CameraController extends TypedEmitter<CameraControllerEvents> {
   private desiredYaw = 0.25;
   private pitch = 0.68;
   private desiredPitch = 0.68;
+  private minTileZoom = 13;
+  private maxTileZoom = 14;
+  private tileZoom = 14;
 
   constructor(readonly camera: THREE.PerspectiveCamera, private readonly canvas: HTMLCanvasElement) {
     super();
@@ -54,6 +49,7 @@ export class CameraController extends TypedEmitter<CameraControllerEvents> {
 
   get worldCenter(): Readonly<WorldCoordinate> { return this.desiredTarget; }
   get cameraDistance(): number { return this.desiredDistance; }
+  get tileZoomLevel(): number { return this.tileZoom; }
 
   setCenter(lng: number, lat: number): void {
     this.desiredTarget = CameraController.project(lng, lat);
@@ -61,6 +57,14 @@ export class CameraController extends TypedEmitter<CameraControllerEvents> {
 
   setDistance(distance: number): void {
     this.desiredDistance = THREE.MathUtils.clamp(distance, 3, 900);
+  }
+
+  setTileZoomRange(minZoom: number, maxZoom: number): void {
+    this.minTileZoom = Math.max(0, Math.floor(minZoom));
+    this.maxTileZoom = Math.max(this.minTileZoom, Math.floor(maxZoom));
+    this.tileZoom = THREE.MathUtils.clamp(this.tileZoom, this.minTileZoom, this.maxTileZoom);
+    this.updateTileZoom();
+    this.emit('update:xyz', this.worldToTile(this.tileZoom));
   }
 
   resetView(): void {
@@ -77,6 +81,13 @@ export class CameraController extends TypedEmitter<CameraControllerEvents> {
       y: THREE.MathUtils.clamp(Math.floor(world.y * count), 0, count - 1),
       z,
     };
+  }
+
+  private updateTileZoom(): void {
+    const visibleSpan = 2 * this.desiredDistance * Math.tan(this.camera.fov * Math.PI / 360);
+    while (this.tileZoom > this.minTileZoom && visibleSpan > this.tileSpan(this.tileZoom) * 2.8) this.tileZoom -= 1;
+    while (this.tileZoom < this.maxTileZoom && visibleSpan < this.tileSpan(this.tileZoom + 1) * 1.15) this.tileZoom += 1;
+    this.tileZoom = THREE.MathUtils.clamp(this.tileZoom, this.minTileZoom, this.maxTileZoom);
   }
 
   tileSpan(zoom: number): number { return WORLD_SIZE / (2 ** zoom); }
@@ -103,6 +114,8 @@ export class CameraController extends TypedEmitter<CameraControllerEvents> {
   }
 
   update(dt: number): void {
+    const previousTileZoom = this.tileZoom;
+    this.updateTileZoom();
     const previousCenter = { ...this.target };
     const previousPosition = this.camera.position.clone();
     const previousDistance = this.distance;
@@ -129,18 +142,11 @@ export class CameraController extends TypedEmitter<CameraControllerEvents> {
     const positionChanged = this.camera.position.distanceToSquared(previousPosition) > 1e-12;
     const zoomChanged = this.distance !== previousDistance;
     const orientationChanged = this.yaw !== previousYaw || this.pitch !== previousPitch;
-    if (centerChanged) this.emit('center', { ...this.target });
-    if (positionChanged) this.emit('position', this.camera.position.clone());
-    if (zoomChanged) this.emit('zoom', this.distance);
-    if (orientationChanged) this.emit('orientation', this.yaw, this.pitch);
-    if (centerChanged || positionChanged || zoomChanged || orientationChanged) {
-      this.emit('change', {
-        center: { ...this.target },
-        position: this.camera.position.clone(),
-        distance: this.distance,
-        yaw: this.yaw,
-        pitch: this.pitch,
-      });
+    const tileZoomChanged = this.tileZoom !== previousTileZoom;
+    if (centerChanged || positionChanged || zoomChanged || orientationChanged || tileZoomChanged) {
+      this.emit('update:xyz', this.worldToTile(this.tileZoom));
+      this.emit('update:lnglat', this.coordinates());
+      this.emit('update', this);
     }
   }
 
