@@ -10,6 +10,8 @@ const TILE_EXTENT_FALLBACK = 4096;
 const TILE_RADIUS = 2;
 const TILE_CONCURRENCY = 6;
 const MIN_BUILDING_TILE_ZOOM = 14;
+const TRACKPAD_PAN_SENSITIVITY = 0.55;
+const TRACKPAD_PINCH_SENSITIVITY = 0.0018;
 const BUILDING_PALETTE = ['#d4be96', '#c7b189', '#dfcba5', '#bda77f', '#e0c99c', '#cdbb9d'];
 const ROAD_PALETTE = {
   motorway: '#d5ad75',
@@ -37,6 +39,9 @@ scene.background = new THREE.Color('#dfe5d4');
 scene.fog = new THREE.Fog('#dfe5d4', 9000, 19000);
 
 const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 1, 50000);
+const dragRaycaster = new THREE.Raycaster();
+const dragPointer = new THREE.Vector2();
+const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -141,6 +146,36 @@ function maximumCameraDistance() {
 
 function clampCameraDistance(distance) {
   return Math.min(maximumCameraDistance(), Math.max(500, distance));
+}
+
+function screenToGround(clientX, clientY) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  dragPointer.set(
+    ((clientX - rect.left) / rect.width) * 2 - 1,
+    -((clientY - rect.top) / rect.height) * 2 + 1,
+  );
+  camera.updateMatrixWorld(true);
+  dragRaycaster.setFromCamera(dragPointer, camera);
+  const intersection = dragRaycaster.ray.intersectPlane(groundPlane, new THREE.Vector3());
+  return intersection ? { x: intersection.x, z: intersection.z } : null;
+}
+
+function panMapByPixels(deltaX, deltaY) {
+  if (deltaX === 0 && deltaY === 0) return;
+  const rect = renderer.domElement.getBoundingClientRect();
+  const centerX = rect.left + rect.width / 2;
+  const centerY = rect.top + rect.height / 2;
+  const anchor = screenToGround(centerX, centerY);
+  const moved = screenToGround(centerX + deltaX, centerY + deltaY);
+  if (!anchor || !moved) return;
+  cameraTarget.x += anchor.x - moved.x;
+  cameraTarget.z = THREE.MathUtils.clamp(cameraTarget.z + anchor.z - moved.z, 0, EARTH_CIRCUMFERENCE);
+  updateCameraAndTiles();
+}
+
+function zoomByWheelDelta(deltaY, sensitivity = 0.001) {
+  cameraDistance = clampCameraDistance(cameraDistance * Math.exp(deltaY * sensitivity));
+  updateCameraAndTiles();
 }
 
 function updateCamera() {
@@ -759,23 +794,26 @@ window.addEventListener('keydown', (event) => {
 
 renderer.domElement.addEventListener('contextmenu', (event) => event.preventDefault());
 renderer.domElement.addEventListener('pointerdown', (event) => {
-  dragging = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  dragging = { id: event.pointerId, groundPoint: screenToGround(event.clientX, event.clientY) };
   renderer.domElement.setPointerCapture(event.pointerId);
   renderer.domElement.classList.add('is-dragging');
 });
 renderer.domElement.addEventListener('pointermove', (event) => {
   if (!dragging || dragging.id !== event.pointerId) return;
-  const dx = event.clientX - dragging.x;
-  const dy = event.clientY - dragging.y;
-  dragging.x = event.clientX;
-  dragging.y = event.clientY;
+  const groundPoint = screenToGround(event.clientX, event.clientY);
+  if (!groundPoint || !dragging.groundPoint) {
+    dragging.groundPoint = groundPoint;
+    return;
+  }
 
-  const worldPerPixel = (2 * cameraDistance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / window.innerHeight;
-  const rightX = Math.cos(azimuth);
-  const rightZ = -Math.sin(azimuth);
-  cameraTarget.x += -dx * worldPerPixel * rightX + dy * worldPerPixel * Math.sin(azimuth);
-  cameraTarget.z += -dx * worldPerPixel * rightZ + dy * worldPerPixel * Math.cos(azimuth);
-  cameraTarget.z = THREE.MathUtils.clamp(cameraTarget.z, 0, EARTH_CIRCUMFERENCE);
+  // Keep the map point grabbed on pointer-down under the cursor while dragging.
+  cameraTarget.x += dragging.groundPoint.x - groundPoint.x;
+  cameraTarget.z = THREE.MathUtils.clamp(
+    cameraTarget.z + dragging.groundPoint.z - groundPoint.z,
+    0,
+    EARTH_CIRCUMFERENCE,
+  );
+  dragging.groundPoint = groundPoint;
   updateCameraAndTiles();
 });
 function stopDragging(event) {
@@ -787,8 +825,19 @@ renderer.domElement.addEventListener('pointerup', stopDragging);
 renderer.domElement.addEventListener('pointercancel', stopDragging);
 renderer.domElement.addEventListener('wheel', (event) => {
   event.preventDefault();
-  cameraDistance = clampCameraDistance(cameraDistance * Math.exp(event.deltaY * 0.001));
-  updateCameraAndTiles();
+  // Trackpad two-finger scroll arrives as pixel-mode wheel deltas; Ctrl/Meta-wheel
+  // is the browser's trackpad-pinch gesture. Line-mode mouse wheels and Shift-wheel
+  // retain conventional zoom behavior.
+  const zoomGesture = event.ctrlKey || event.metaKey || event.shiftKey || event.deltaMode === WheelEvent.DOM_DELTA_LINE;
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+    : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? window.innerHeight
+      : 1;
+  if (zoomGesture) {
+    const sensitivity = event.ctrlKey || event.metaKey ? TRACKPAD_PINCH_SENSITIVITY : 0.001;
+    zoomByWheelDelta(event.deltaY * unit, sensitivity);
+  } else {
+    panMapByPixels(event.deltaX * unit * TRACKPAD_PAN_SENSITIVITY, event.deltaY * unit * TRACKPAD_PAN_SENSITIVITY);
+  }
 }, { passive: false });
 
 window.addEventListener('resize', () => {

@@ -15,5 +15,5 @@ Create a production build with `pnpm build` and preview it with `pnpm preview`.
 
 - Vector data and the Liberty style metadata are served by [OpenFreeMap](https://openfreemap.org/); the app reads the style's vector-tile source but renders the geometry itself with Three.js.
 - The initial camera opens over San Francisco; use the location chips to jump to Lisbon or Tokyo.
-- Drag to pan and scroll to zoom. The camera keeps a fixed isometric tilt; use the Rotate 90° button or Q/E to snap the view around.
+- Drag or two-finger scroll to pan; pinch to zoom (Shift+scroll also zooms). The camera keeps a fixed isometric tilt; use the Rotate 90° button or Q/E to snap the view around.
 - This prototype is visual only; it does not create gameplay physics or collision geometry.
