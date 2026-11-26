@@ -23,7 +23,9 @@ interface Point { x: number; z: number }
 export class Simulation {
   readonly count: number;
   private readonly dots: THREE.InstancedMesh;
+  private readonly glows: THREE.InstancedMesh;
   private readonly dummy = new THREE.Object3D();
+  private readonly glowDummy = new THREE.Object3D();
   private readonly positions: Float32Array;
   private readonly headings: Float32Array;
   private readonly speeds: Float32Array;
@@ -45,14 +47,34 @@ export class Simulation {
     this.headings = new Float32Array(count);
     this.speeds = new Float32Array(count);
     this.turnTimers = new Float32Array(count);
-    this.dots = new THREE.InstancedMesh(
-      new THREE.SphereGeometry(DOT_RADIUS, 7, 5),
-      new THREE.MeshBasicMaterial({ color: '#ed6548', toneMapped: false }),
-      count,
-    );
+    const dotMaterial = new THREE.MeshStandardMaterial({
+      color: '#ffad8f',
+      emissive: '#ff5938',
+      emissiveIntensity: 0.75,
+      roughness: 0.8,
+      toneMapped: false,
+    });
+    this.dots = new THREE.InstancedMesh(new THREE.SphereGeometry(DOT_RADIUS, 7, 5), dotMaterial, count);
     this.dots.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.dots.frustumCulled = false;
-    this.scene.add(this.dots);
+
+    const glowGeometry = new THREE.PlaneGeometry(1, 1);
+    glowGeometry.rotateX(-Math.PI / 2);
+    const glowMaterial = new THREE.MeshBasicMaterial({
+      map: Simulation.makeGlowTexture(),
+      color: '#ff694e',
+      transparent: true,
+      opacity: 0.8,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    this.glows = new THREE.InstancedMesh(glowGeometry, glowMaterial, count);
+    this.glows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.glows.frustumCulled = false;
+    this.glows.renderOrder = 1;
+    this.scene.add(this.glows, this.dots);
     this.setCenter(this.camera.renderedWorldCenter.x, this.camera.renderedWorldCenter.y);
   }
 
@@ -262,11 +284,39 @@ export class Simulation {
     const originX = center.x * WORLD_SIZE;
     const originZ = center.y * WORLD_SIZE;
     for (let i = 0; i < this.count; i += 1) {
-      this.dummy.position.set(this.positions[i * 2] - originX, DOT_RADIUS, this.positions[i * 2 + 1] - originZ);
+      const x = this.positions[i * 2] - originX;
+      const z = this.positions[i * 2 + 1] - originZ;
+      this.dummy.position.set(x, DOT_RADIUS, z);
       this.dummy.rotation.y = this.headings[i];
+      this.dummy.scale.setScalar(1);
       this.dummy.updateMatrix();
       this.dots.setMatrixAt(i, this.dummy.matrix);
+
+      this.glowDummy.position.set(x, 0.035, z);
+      this.glowDummy.rotation.set(0, 0, 0);
+      this.glowDummy.scale.set(2.4, 1, 2.4);
+      this.glowDummy.updateMatrix();
+      this.glows.setMatrixAt(i, this.glowDummy.matrix);
     }
     this.dots.instanceMatrix.needsUpdate = true;
+    this.glows.instanceMatrix.needsUpdate = true;
+  }
+
+  private static makeGlowTexture(): THREE.CanvasTexture {
+    const resolution = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = resolution;
+    canvas.height = resolution;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Could not create dot glow texture');
+    const gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gradient.addColorStop(0, 'rgba(255, 170, 130, 0.65)');
+    gradient.addColorStop(0.3, 'rgba(255, 110, 75, 0.28)');
+    gradient.addColorStop(1, 'rgba(255, 80, 50, 0)');
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, resolution, resolution);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
   }
 }
