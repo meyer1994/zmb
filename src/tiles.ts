@@ -31,6 +31,8 @@ interface TilePoint { x: number; y: number }
 interface PolygonRings { outer: TilePoint[]; holes: TilePoint[][] }
 interface FloorAccumulator { polygons: number[][][] }
 interface BuildingAccumulator { positions: number[]; colors: number[]; indices: number[] }
+interface TileDecodeContext { tileCount: number; tileSpan: number; latitude: number; metersToWorldScale: number }
+interface TransportationSurfaces { bridges: FloorGeometryData; streets: FloorGeometryData; paths: FloorGeometryData }
 type Point3 = [number, number, number];
 
 function signedArea(ring: TilePoint[]): number {
@@ -263,20 +265,34 @@ export class TilePipeline {
   decode(bytes: ArrayBuffer, tile: TileCoordinate): DecodedTileData {
     const vectorTile = new VectorTile(new PbfReader(new Uint8Array(bytes)));
     const tileCount = 2 ** tile.z;
-    const tileSpan = (EARTH_CIRCUMFERENCE / tileCount) * WORLD_SCALE;
     const normalizedTileY = (tile.y + 0.5) / tileCount;
     const latitude = Math.atan(Math.sinh(Math.PI * (1 - 2 * normalizedTileY)));
-    const metersToWorldScale = WORLD_SCALE / Math.cos(latitude);
-    const buildingsLayer = vectorTile.layers.building;
-    const buildingExtent = buildingsLayer?.extent || FALLBACK_EXTENT;
-    const buildings: BuildingAccumulator = { positions: [], colors: [], indices: [] };
-    const bridges: FloorAccumulator = { polygons: [] };
-    const buildingVertexRanges: number[] = [];
-    const buildingFaceRanges: number[] = [];
+    const context: TileDecodeContext = {
+      tileCount,
+      tileSpan: (EARTH_CIRCUMFERENCE / tileCount) * WORLD_SCALE,
+      latitude,
+      metersToWorldScale: WORLD_SCALE / Math.cos(latitude),
+    };
+    const transportation = this.processTransportation(vectorTile.layers.transportation, context);
+    return {
+      buildings: this.processBuildings(vectorTile.layers.building, context),
+      bridges: transportation.bridges,
+      streets: transportation.streets,
+      paths: transportation.paths,
+      water: this.processWater(vectorTile.layers.water, context),
+      grass: this.processGrass(vectorTile.layers.landcover, vectorTile.layers.landuse, context),
+      parks: this.processParks(vectorTile.layers.landcover, vectorTile.layers.landuse, vectorTile.layers.park, context),
+    };
+  }
 
-    if (buildingsLayer) {
-      for (let i = 0; i < buildingsLayer.length; i += 1) {
-        const feature = buildingsLayer.feature(i);
+  private processBuildings(layer: VectorTileLayer | undefined, context: TileDecodeContext): BuildingGeometryData {
+    const accumulator: BuildingAccumulator = { positions: [], colors: [], indices: [] };
+    const vertexRanges: number[] = [];
+    const faceRanges: number[] = [];
+    if (layer) {
+      const extent = layer.extent || FALLBACK_EXTENT;
+      for (let i = 0; i < layer.length; i += 1) {
+        const feature = layer.feature(i);
         if (feature.type !== 3) continue;
         const properties = feature.properties ?? {};
         // Liberty excludes relation outlines, which otherwise overlap their building parts.
@@ -288,71 +304,84 @@ export class TilePipeline {
         const rawBase = Number(properties.render_min_height ?? properties.min_height ?? 0);
         const heightMeters = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 10;
         const baseMeters = Number.isFinite(rawBase) && rawBase > 0 ? rawBase : 0;
-        const height = Math.max(0.15, Math.min(300, heightMeters - baseMeters) * metersToWorldScale * BUILDING_HEIGHT_EXAGGERATION);
-        const base = Math.max(0, Math.min(300, baseMeters) * metersToWorldScale * BUILDING_HEIGHT_EXAGGERATION);
+        const height = Math.max(0.15, Math.min(300, heightMeters - baseMeters) * context.metersToWorldScale * BUILDING_HEIGHT_EXAGGERATION);
+        const base = Math.max(0, Math.min(300, baseMeters) * context.metersToWorldScale * BUILDING_HEIGHT_EXAGGERATION);
         const heightTint = Math.min(1, height / 15);
         const color: [number, number, number] = [0.83 - heightTint * 0.18, 0.76 - heightTint * 0.15, 0.66 - heightTint * 0.12];
-        appendExtrudedPolygon(buildings, rings, buildingExtent, tileSpan, base, height, color, (vertexStart, vertexEnd, faceStart, faceEnd) => {
-          buildingVertexRanges.push(vertexStart, vertexEnd);
-          buildingFaceRanges.push(faceStart, faceEnd);
+        appendExtrudedPolygon(accumulator, rings, extent, context.tileSpan, base, height, color, (vertexStart, vertexEnd, faceStart, faceEnd) => {
+          vertexRanges.push(vertexStart, vertexEnd);
+          faceRanges.push(faceStart, faceEnd);
         });
       }
     }
+    return {
+      positions: new Float32Array(accumulator.positions),
+      colors: new Float32Array(accumulator.colors),
+      indices: new Uint32Array(accumulator.indices),
+      vertexRanges: new Uint32Array(vertexRanges),
+      faceRanges: new Uint32Array(faceRanges),
+    };
+  }
 
+  private processTransportation(layer: VectorTileLayer | undefined, context: TileDecodeContext): TransportationSurfaces {
+    const bridges: FloorAccumulator = { polygons: [] };
     const streets: FloorAccumulator = { polygons: [] };
     const paths: FloorAccumulator = { polygons: [] };
-    const transportation = vectorTile.layers.transportation;
-    if (transportation) {
-      const extent = transportation.extent || FALLBACK_EXTENT;
-      for (let i = 0; i < transportation.length; i += 1) {
-        const feature = transportation.feature(i);
-        const properties = feature.properties ?? {};
-        if (feature.type !== 2 && feature.type !== 3) continue;
-        const isBridge = properties.brunnel === 'bridge' || properties.class === 'bridge' || properties.subclass === 'bridge';
-        const isTunnel = properties.brunnel === 'tunnel';
-        if (isTunnel) continue;
-        const surface = roadSurface(properties);
-        if (!isBridge && !surface) continue;
-        const target = isBridge ? bridges : surface === 'path' ? paths : streets;
-        if (feature.type === 3) {
-          addPolygon(target, feature.loadGeometry(), extent, tileSpan);
-          continue;
-        }
-        const widthClass = surface ?? 'street';
-        const halfWidth = (transportationWidthMeters(properties, widthClass) * tileCount * extent)
-          / (2 * EARTH_CIRCUMFERENCE * Math.cos(latitude));
-        for (const line of feature.loadGeometry()) {
-          const footprint = lineToRibbon(line, halfWidth);
-          if (footprint.length >= 3) addPolygon(target, [footprint], extent, tileSpan);
-        }
+    if (!layer) return { bridges: floorData(bridges), streets: floorData(streets), paths: floorData(paths) };
+
+    const extent = layer.extent || FALLBACK_EXTENT;
+    for (let i = 0; i < layer.length; i += 1) {
+      const feature = layer.feature(i);
+      const properties = feature.properties ?? {};
+      if (feature.type !== 2 && feature.type !== 3) continue;
+      const isBridge = properties.brunnel === 'bridge' || properties.class === 'bridge' || properties.subclass === 'bridge';
+      if (properties.brunnel === 'tunnel') continue;
+      const surface = roadSurface(properties);
+      if (!isBridge && !surface) continue;
+      const target = isBridge ? bridges : surface === 'path' ? paths : streets;
+      if (feature.type === 3) {
+        addPolygon(target, feature.loadGeometry(), extent, context.tileSpan);
+        continue;
+      }
+      const widthClass = surface ?? 'street';
+      const halfWidth = (transportationWidthMeters(properties, widthClass) * context.tileCount * extent)
+        / (2 * EARTH_CIRCUMFERENCE * Math.cos(context.latitude));
+      for (const line of feature.loadGeometry()) {
+        const footprint = lineToRibbon(line, halfWidth);
+        if (footprint.length >= 3) addPolygon(target, [footprint], extent, context.tileSpan);
       }
     }
+    return { bridges: floorData(bridges), streets: floorData(streets), paths: floorData(paths) };
+  }
 
-    const grass: FloorAccumulator = { polygons: [] };
-    const parks: FloorAccumulator = { polygons: [] };
-    const water: FloorAccumulator = { polygons: [] };
-    addPolygonLayer(vectorTile.layers.water, water, FALLBACK_EXTENT, tileSpan);
-    addPolygonLayer(vectorTile.layers.landcover, grass, FALLBACK_EXTENT, tileSpan, (feature) => feature.properties.class === 'grass' && feature.properties.subclass !== 'park');
-    addPolygonLayer(vectorTile.layers.landcover, parks, FALLBACK_EXTENT, tileSpan, (feature) => feature.properties.class === 'grass' && feature.properties.subclass === 'park');
-    addPolygonLayer(vectorTile.layers.landuse, grass, FALLBACK_EXTENT, tileSpan, (feature) => GRASS_LANDUSE_CLASSES.has(String(feature.properties.class)));
-    addPolygonLayer(vectorTile.layers.landuse, parks, FALLBACK_EXTENT, tileSpan, (feature) => feature.properties.class === 'park');
-    addPolygonLayer(vectorTile.layers.park, parks, FALLBACK_EXTENT, tileSpan, (feature) => PARK_BOUNDARY_CLASSES.has(String(feature.properties.class)));
+  private processWater(layer: VectorTileLayer | undefined, context: TileDecodeContext): FloorGeometryData {
+    const accumulator: FloorAccumulator = { polygons: [] };
+    addPolygonLayer(layer, accumulator, FALLBACK_EXTENT, context.tileSpan);
+    return floorData(accumulator);
+  }
 
-    return {
-      buildings: {
-        positions: new Float32Array(buildings.positions),
-        colors: new Float32Array(buildings.colors),
-        indices: new Uint32Array(buildings.indices),
-        vertexRanges: new Uint32Array(buildingVertexRanges),
-        faceRanges: new Uint32Array(buildingFaceRanges),
-      },
-      bridges: floorData(bridges),
-      streets: floorData(streets),
-      paths: floorData(paths),
-      grass: floorData(grass),
-      parks: floorData(parks),
-      water: floorData(water),
-    };
+  private processGrass(
+    landcover: VectorTileLayer | undefined,
+    landuse: VectorTileLayer | undefined,
+    context: TileDecodeContext,
+  ): FloorGeometryData {
+    const accumulator: FloorAccumulator = { polygons: [] };
+    addPolygonLayer(landcover, accumulator, FALLBACK_EXTENT, context.tileSpan, (feature) => feature.properties.class === 'grass' && feature.properties.subclass !== 'park');
+    addPolygonLayer(landuse, accumulator, FALLBACK_EXTENT, context.tileSpan, (feature) => GRASS_LANDUSE_CLASSES.has(String(feature.properties.class)));
+    return floorData(accumulator);
+  }
+
+  private processParks(
+    landcover: VectorTileLayer | undefined,
+    landuse: VectorTileLayer | undefined,
+    parkLayer: VectorTileLayer | undefined,
+    context: TileDecodeContext,
+  ): FloorGeometryData {
+    const accumulator: FloorAccumulator = { polygons: [] };
+    addPolygonLayer(landcover, accumulator, FALLBACK_EXTENT, context.tileSpan, (feature) => feature.properties.class === 'grass' && feature.properties.subclass === 'park');
+    addPolygonLayer(landuse, accumulator, FALLBACK_EXTENT, context.tileSpan, (feature) => feature.properties.class === 'park');
+    addPolygonLayer(parkLayer, accumulator, FALLBACK_EXTENT, context.tileSpan, (feature) => PARK_BOUNDARY_CLASSES.has(String(feature.properties.class)));
+    return floorData(accumulator);
   }
 }
 
