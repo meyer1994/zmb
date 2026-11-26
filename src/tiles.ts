@@ -4,9 +4,10 @@ import type { VectorTileFeature, VectorTileLayer } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 
 export interface TileCoordinate { x: number; y: number; z: number }
-export interface FloorGeometryData { vertices: Float32Array; indices: Uint32Array }
+export interface FloorGeometryData { polygons: Float32Array[][] }
+export interface BuildingGeometryData { positions: Float32Array; colors: Float32Array; indices: Uint32Array }
 export interface DecodedTileData {
-  buildings: Float32Array;
+  buildings: BuildingGeometryData;
   grass: FloorGeometryData;
   water: FloorGeometryData;
 }
@@ -19,7 +20,10 @@ const GRASS_LANDUSE_CLASSES = new Set(['pitch', 'playground']);
 
 interface TilePoint { x: number; y: number }
 interface PolygonRings { outer: TilePoint[]; holes: TilePoint[][] }
-interface FloorAccumulator { vertices: number[]; indices: number[] }
+interface FloorAccumulator { polygons: number[][][] }
+interface BuildingAccumulator { positions: number[]; colors: number[]; indices: number[] }
+type Point2 = [number, number];
+type Point3 = [number, number, number];
 
 function signedArea(ring: TilePoint[]): number {
   let area = 0;
@@ -55,21 +59,15 @@ function withoutClosingPoint(ring: TilePoint[]): TilePoint[] {
 
 function addPolygon(accumulator: FloorAccumulator, rings: TilePoint[][], extent: number, tileSpan: number): void {
   for (const polygon of splitPolygonRings(rings)) {
-    const flattened: number[] = [];
-    const holes: number[] = [];
-    const appendRing = (source: TilePoint[], isHole: boolean): void => {
-      const ring = withoutClosingPoint(source);
-      if (ring.length < 3) return;
-      if (isHole) holes.push(flattened.length / 2);
-      for (const point of ring) flattened.push((point.x / extent) * tileSpan, (point.y / extent) * tileSpan);
-    };
-    appendRing(polygon.outer, false);
-    for (const hole of polygon.holes) appendRing(hole, true);
-    const localIndices = earcut(flattened, holes, 2);
-    if (!localIndices.length) continue;
-    const vertexOffset = accumulator.vertices.length / 2;
-    accumulator.vertices.push(...flattened);
-    for (const index of localIndices) accumulator.indices.push(vertexOffset + index);
+    const polygonRings: number[][] = [];
+    for (const sourceRing of [polygon.outer, ...polygon.holes]) {
+      const ring = withoutClosingPoint(sourceRing);
+      if (ring.length < 3) continue;
+      const points: number[] = [];
+      for (const point of ring) points.push((point.x / extent) * tileSpan, (point.y / extent) * tileSpan);
+      polygonRings.push(points);
+    }
+    if (polygonRings.length) accumulator.polygons.push(polygonRings);
   }
 }
 
@@ -89,10 +87,98 @@ function addPolygonLayer(
 }
 
 function floorData(accumulator: FloorAccumulator): FloorGeometryData {
-  return { vertices: new Float32Array(accumulator.vertices), indices: new Uint32Array(accumulator.indices) };
+  return { polygons: accumulator.polygons.map((polygon) => polygon.map((ring) => new Float32Array(ring))) };
 }
 
-/** Fetches vector tiles and extracts building boxes plus flat water/grass polygons. */
+function appendIndexedFace(accumulator: BuildingAccumulator, a: number, b: number, c: number, desiredNormal: Point3): void {
+  const point = (index: number): Point3 => [
+    accumulator.positions[index * 3],
+    accumulator.positions[index * 3 + 1],
+    accumulator.positions[index * 3 + 2],
+  ];
+  const p0 = point(a);
+  const p1 = point(b);
+  const p2 = point(c);
+  const ab: Point3 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+  const ac: Point3 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+  const normal: Point3 = [
+    ab[1] * ac[2] - ab[2] * ac[1],
+    ab[2] * ac[0] - ab[0] * ac[2],
+    ab[0] * ac[1] - ab[1] * ac[0],
+  ];
+  const reverse = normal[0] * desiredNormal[0] + normal[1] * desiredNormal[1] + normal[2] * desiredNormal[2] < 0;
+  if (reverse) accumulator.indices.push(a, c, b);
+  else accumulator.indices.push(a, b, c);
+}
+
+function appendExtrudedPolygon(
+  accumulator: BuildingAccumulator,
+  rings: TilePoint[][],
+  extent: number,
+  tileSpan: number,
+  base: number,
+  height: number,
+  color: [number, number, number],
+): void {
+  for (const polygon of splitPolygonRings(rings)) {
+    const polygonRings = [polygon.outer, ...polygon.holes].map(withoutClosingPoint).filter((ring) => ring.length >= 3);
+    if (!polygonRings.length) continue;
+    const flat: number[] = [];
+    const holes: number[] = [];
+    const ringStarts: number[] = [];
+    for (let ringIndex = 0; ringIndex < polygonRings.length; ringIndex += 1) {
+      if (ringIndex) holes.push(flat.length / 2);
+      ringStarts.push(flat.length / 2);
+      for (const point of polygonRings[ringIndex]) flat.push((point.x / extent) * tileSpan, (point.y / extent) * tileSpan);
+    }
+    const triangles = earcut(flat, holes, 2);
+    if (!triangles.length) continue;
+
+    const vertexOffset = accumulator.positions.length / 3;
+    const topY = base + height;
+    for (let i = 0; i < flat.length; i += 2) {
+      const x = flat[i];
+      const z = flat[i + 1];
+      accumulator.positions.push(x, base, z, x, topY, z);
+      accumulator.colors.push(...color, ...color);
+    }
+
+    for (let i = 0; i < triangles.length; i += 3) {
+      appendIndexedFace(
+        accumulator,
+        vertexOffset + triangles[i] * 2 + 1,
+        vertexOffset + triangles[i + 1] * 2 + 1,
+        vertexOffset + triangles[i + 2] * 2 + 1,
+        [0, 1, 0],
+      );
+    }
+
+    for (let ringIndex = 0; ringIndex < polygonRings.length; ringIndex += 1) {
+      const ring = polygonRings[ringIndex];
+      const area = signedArea(ring);
+      const isHole = ringIndex > 0;
+      const rightSideIsExterior = isHole ? area < 0 : area > 0;
+      const ringStart = ringStarts[ringIndex];
+      for (let i = 0; i < ring.length; i += 1) {
+        const next = (i + 1) % ring.length;
+        const a = ring[i];
+        const b = ring[next];
+        const dx = b.x - a.x;
+        const dz = b.y - a.y;
+        const side = rightSideIsExterior ? 1 : -1;
+        const normal: Point3 = [dz * side, 0, -dx * side];
+        const bottomA = vertexOffset + (ringStart + i) * 2;
+        const topA = bottomA + 1;
+        const bottomB = vertexOffset + (ringStart + next) * 2;
+        const topB = bottomB + 1;
+        appendIndexedFace(accumulator, bottomA, topA, topB, normal);
+        appendIndexedFace(accumulator, bottomA, topB, bottomB, normal);
+      }
+    }
+  }
+}
+
+/** Fetches vector tiles and builds true extruded building footprints plus flat water/grass polygons. */
 export class TilePipeline {
   private template = '';
 
@@ -119,7 +205,7 @@ export class TilePipeline {
     const metersToWorldScale = WORLD_SCALE / Math.cos(latitude);
     const buildingsLayer = vectorTile.layers.building;
     const buildingExtent = buildingsLayer?.extent || FALLBACK_EXTENT;
-    const buildings: number[] = [];
+    const buildings: BuildingAccumulator = { positions: [], colors: [], indices: [] };
 
     if (buildingsLayer) {
       for (let i = 0; i < buildingsLayer.length; i += 1) {
@@ -131,42 +217,30 @@ export class TilePipeline {
         const rings = feature.loadGeometry();
         if (!rings.length) continue;
 
-        let minX = Infinity;
-        let minY = Infinity;
-        let maxX = -Infinity;
-        let maxY = -Infinity;
-        for (const ring of rings) {
-          for (const point of ring) {
-            minX = Math.min(minX, point.x);
-            maxX = Math.max(maxX, point.x);
-            minY = Math.min(minY, point.y);
-            maxY = Math.max(maxY, point.y);
-          }
-        }
-        if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) continue;
-
         const rawHeight = Number(properties.render_height ?? properties.height ?? 10);
         const rawBase = Number(properties.render_min_height ?? properties.min_height ?? 0);
         const heightMeters = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 10;
         const baseMeters = Number.isFinite(rawBase) && rawBase > 0 ? rawBase : 0;
         const height = Math.max(0.15, Math.min(300, heightMeters - baseMeters) * metersToWorldScale * BUILDING_HEIGHT_EXAGGERATION);
         const base = Math.max(0, Math.min(300, baseMeters) * metersToWorldScale * BUILDING_HEIGHT_EXAGGERATION);
-        const x0 = (minX / buildingExtent) * tileSpan;
-        const x1 = (maxX / buildingExtent) * tileSpan;
-        const z0 = (minY / buildingExtent) * tileSpan;
-        const z1 = (maxY / buildingExtent) * tileSpan;
-        buildings.push((x0 + x1) / 2, (z0 + z1) / 2, Math.max(0.08, x1 - x0), Math.max(0.08, z1 - z0), base, height);
+        const heightTint = Math.min(1, height / 15);
+        const color: [number, number, number] = [0.83 - heightTint * 0.18, 0.76 - heightTint * 0.15, 0.66 - heightTint * 0.12];
+        appendExtrudedPolygon(buildings, rings, buildingExtent, tileSpan, base, height, color);
       }
     }
 
-    const grass: FloorAccumulator = { vertices: [], indices: [] };
-    const water: FloorAccumulator = { vertices: [], indices: [] };
+    const grass: FloorAccumulator = { polygons: [] };
+    const water: FloorAccumulator = { polygons: [] };
     addPolygonLayer(vectorTile.layers.water, water, FALLBACK_EXTENT, tileSpan);
     addPolygonLayer(vectorTile.layers.landcover, grass, FALLBACK_EXTENT, tileSpan, (feature) => feature.properties.class === 'grass');
     addPolygonLayer(vectorTile.layers.landuse, grass, FALLBACK_EXTENT, tileSpan, (feature) => GRASS_LANDUSE_CLASSES.has(String(feature.properties.class)));
 
     return {
-      buildings: new Float32Array(buildings),
+      buildings: {
+        positions: new Float32Array(buildings.positions),
+        colors: new Float32Array(buildings.colors),
+        indices: new Uint32Array(buildings.indices),
+      },
       grass: floorData(grass),
       water: floorData(water),
     };

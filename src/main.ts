@@ -1,6 +1,6 @@
-import * as LJS from 'littlejsengine';
+import * as THREE from 'three';
 import { CameraController, type TileCoordinate } from './camera.ts';
-import { tiles, type FloorGeometryData } from './tiles.ts';
+import { tiles, type DecodedTileData } from './tiles.ts';
 import './style.css';
 
 const TILE_STREAM_CONFIG = { maxConcurrentDownloads: 6, maxCacheSize: 169 };
@@ -11,21 +11,39 @@ const cities = {
 };
 type CityKey = keyof typeof cities;
 interface TileDescriptor extends TileCoordinate { key: string }
-interface TileRecord extends TileCoordinate {
-  buildings: Float32Array;
-  grass: LJS.Mesh | null;
-  water: LJS.Mesh | null;
-  lastUsed: number;
-}
+interface TileRecord extends TileCoordinate { group: THREE.Group; lastUsed: number }
 
 const worldElement = document.querySelector<HTMLElement>('#world')!;
 const statusElement = document.querySelector<HTMLElement>('#world-status')!;
 const tileCountElement = document.querySelector<HTMLElement>('#tile-count')!;
 const coordinatesElement = document.querySelector<HTMLElement>('#coordinates')!;
 const cityButtons = [...document.querySelectorAll<HTMLButtonElement>('.location-chip')];
-const grassColor = LJS.rgb(0.40, 0.55, 0.32);
-const waterColor = LJS.rgb(0.34, 0.57, 0.68);
-const camera = new CameraController();
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#dce3d5');
+scene.fog = new THREE.Fog('#dce3d5', 275, 1320);
+const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 5000);
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+worldElement.appendChild(renderer.domElement);
+const cameraController = new CameraController(camera, renderer.domElement);
+
+scene.add(new THREE.HemisphereLight('#fff8e8', '#718064', 2));
+const sunlight = new THREE.DirectionalLight('#fff3dc', 2.2);
+sunlight.position.set(-120, 240, -150);
+scene.add(sunlight);
+
+const floorBaseColor = '#aeb99a';
+const grassColor = '#668c52';
+const waterColor = '#5791ad';
+const buildingMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.92, vertexColors: true, flatShading: true });
+const tileRoot = new THREE.Group();
+scene.add(tileRoot);
+
 const tileCache = new Map<string, TileRecord>();
 const inflight = new Set<string>();
 const queue: TileDescriptor[] = [];
@@ -39,7 +57,7 @@ let tileTemplate = '';
 function tileKey(tile: TileCoordinate): string { return `${tile.z}/${tile.x}/${tile.y}`; }
 
 function updateReadout(): void {
-  const { lng, lat } = camera.coordinates();
+  const { lng, lat } = cameraController.coordinates();
   const latHemisphere = lat >= 0 ? 'N' : 'S';
   const lonHemisphere = lng >= 0 ? 'E' : 'W';
   coordinatesElement.textContent = `${Math.abs(lat).toFixed(4)}° ${latHemisphere} / ${Math.abs(lng).toFixed(4)}° ${lonHemisphere}`;
@@ -47,10 +65,9 @@ function updateReadout(): void {
 
 function updateWantedTiles(force = false): void {
   if (!tileTemplate) return;
-  // Keep the source at its highest advertised detail; only widen the tile buffer as we zoom out.
-  const center = camera.worldToTile(sourceZoom);
-  const distanceInTiles = camera.cameraDistance / camera.tileSpan(sourceZoom);
-  const radius = LJS.clamp(Math.ceil(distanceInTiles * 0.65) + 1, 2, 6);
+  const center = cameraController.worldToTile(sourceZoom);
+  const distanceInTiles = cameraController.cameraDistance / cameraController.tileSpan(sourceZoom);
+  const radius = THREE.MathUtils.clamp(Math.ceil(distanceInTiles * 0.65) + 1, 2, 6);
   const streamKey = `${sourceZoom}/${center.x}/${center.y}/${radius}`;
   if (!force && streamKey === lastStreamKey) return;
   lastStreamKey = streamKey;
@@ -64,6 +81,7 @@ function updateWantedTiles(force = false): void {
     }
   }
   desiredKeys = new Set(wanted.keys());
+  for (const record of tileCache.values()) record.group.visible = desiredKeys.has(tileKey(record));
   for (let index = queue.length - 1; index >= 0; index -= 1) {
     if (!desiredKeys.has(queue[index].key)) queue.splice(index, 1);
   }
@@ -75,15 +93,102 @@ function updateWantedTiles(force = false): void {
   pumpQueue();
 }
 
+function paintFloorPolygons(
+  context: CanvasRenderingContext2D,
+  data: DecodedTileData['grass'],
+  span: number,
+  resolution: number,
+  color: string,
+): void {
+  context.fillStyle = color;
+  for (const polygon of data.polygons) {
+    context.beginPath();
+    for (const ring of polygon) {
+      if (ring.length < 6) continue;
+      context.moveTo((ring[0] / span) * resolution, (ring[1] / span) * resolution);
+      for (let index = 2; index < ring.length; index += 2) {
+        context.lineTo((ring[index] / span) * resolution, (ring[index + 1] / span) * resolution);
+      }
+      context.closePath();
+    }
+    context.fill('evenodd');
+  }
+}
+
+function makeFloorTexture(decoded: DecodedTileData, span: number): THREE.CanvasTexture {
+  const resolution = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = resolution;
+  canvas.height = resolution;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Could not create tile floor canvas');
+  context.fillStyle = floorBaseColor;
+  context.fillRect(0, 0, resolution, resolution);
+  paintFloorPolygons(context, decoded.grass, span, resolution, grassColor);
+  paintFloorPolygons(context, decoded.water, span, resolution, waterColor);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return texture;
+}
+
+function makeTileGroup(decoded: DecodedTileData, zoom: number): THREE.Group {
+  const group = new THREE.Group();
+  const span = cameraController.tileSpan(zoom);
+  const groundGeometry = new THREE.PlaneGeometry(span * 0.998, span * 0.998);
+  groundGeometry.rotateX(-Math.PI / 2);
+  const floorTexture = makeFloorTexture(decoded, span);
+  const groundMaterial = new THREE.MeshStandardMaterial({ map: floorTexture, roughness: 1 });
+  const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+  ground.position.set(span / 2, -0.02, span / 2);
+  ground.userData.ownsMaterial = true;
+  group.add(ground);
+
+  if (decoded.buildings.positions.length) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(decoded.buildings.positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(decoded.buildings.colors, 3));
+    geometry.setIndex(new THREE.BufferAttribute(decoded.buildings.indices, 1));
+    geometry.computeVertexNormals();
+    geometry.computeBoundingSphere();
+    group.add(new THREE.Mesh(geometry, buildingMaterial));
+  }
+  return group;
+}
+
+function disposeTile(group: THREE.Group): void {
+  group.traverse((object) => {
+    if (object instanceof THREE.Mesh) {
+      object.geometry.dispose();
+      if (object.userData.ownsMaterial) {
+        const materials = Array.isArray(object.material) ? object.material : [object.material];
+        for (const material of materials) {
+          material.map?.dispose();
+          material.dispose();
+        }
+      }
+    }
+  });
+}
+
 function evictTiles(): void {
-  const center = camera.worldToTile(sourceZoom);
-  const keepRadius = LJS.clamp(Math.ceil((camera.cameraDistance / camera.tileSpan(sourceZoom)) * 0.65) + 2, 3, 7);
+  const center = cameraController.worldToTile(sourceZoom);
+  const keepRadius = THREE.MathUtils.clamp(Math.ceil((cameraController.cameraDistance / cameraController.tileSpan(sourceZoom)) * 0.65) + 2, 3, 7);
   for (const [key, tile] of tileCache) {
-    if (tile.z !== sourceZoom || Math.abs(tile.x - center.x) > keepRadius || Math.abs(tile.y - center.y) > keepRadius) tileCache.delete(key);
+    if (tile.z !== sourceZoom || Math.abs(tile.x - center.x) > keepRadius || Math.abs(tile.y - center.y) > keepRadius) {
+      tileRoot.remove(tile.group);
+      disposeTile(tile.group);
+      tileCache.delete(key);
+    }
   }
   if (tileCache.size > TILE_STREAM_CONFIG.maxCacheSize) {
     const oldest = [...tileCache.entries()].sort((a, b) => a[1].lastUsed - b[1].lastUsed);
-    while (tileCache.size > TILE_STREAM_CONFIG.maxCacheSize && oldest.length) tileCache.delete(oldest.shift()![0]);
+    while (tileCache.size > TILE_STREAM_CONFIG.maxCacheSize && oldest.length) {
+      const [key, tile] = oldest.shift()!;
+      tileRoot.remove(tile.group);
+      disposeTile(tile.group);
+      tileCache.delete(key);
+    }
   }
 }
 
@@ -93,8 +198,8 @@ function setStatus(): void {
   tileCountElement.textContent = String(loaded).padStart(2, '0');
   document.querySelector('.connection-dot')?.classList.toggle('is-online', loaded > 0);
   statusElement.textContent = loaded < desiredKeys.size
-    ? `LOADING BUILDINGS · ${loaded}/${desiredKeys.size}`
-    : `BUILDINGS ONLINE · Z${sourceZoom}`;
+    ? `LOADING MAP · ${loaded}/${desiredKeys.size}`
+    : `MAP ONLINE · Z${sourceZoom}`;
 }
 
 function pumpQueue(): void {
@@ -104,7 +209,7 @@ function pumpQueue(): void {
     inflight.add(descriptor.key);
     activeDownloads += 1;
     void loadTile(descriptor).catch((error: unknown) => {
-      console.warn(`Could not load building tile ${descriptor.key}`, error);
+      console.warn(`Could not load map tile ${descriptor.key}`, error);
     }).finally(() => {
       inflight.delete(descriptor.key);
       activeDownloads -= 1;
@@ -119,71 +224,18 @@ async function loadTile(tile: TileDescriptor): Promise<void> {
   if (!desiredKeys.has(tile.key)) return;
   const decoded = tiles.decode(bytes, tile);
   if (!desiredKeys.has(tile.key)) return;
-  tileCache.set(tile.key, {
-    ...tile,
-    buildings: decoded.buildings,
-    grass: makeFloorMesh(decoded.grass),
-    water: makeFloorMesh(decoded.water),
-    lastUsed: performance.now(),
-  });
+  const group = makeTileGroup(decoded, tile.z);
+  group.position.copy(cameraController.tilePosition(tile));
+  tileRoot.add(group);
+  tileCache.set(tile.key, { ...tile, group, lastUsed: performance.now() });
   evictTiles();
   setStatus();
 }
 
-function makeFloorMesh(data: FloorGeometryData): LJS.Mesh | null {
-  if (!data.indices.length) return null;
-  const mesh = new LJS.Mesh();
-  const points: LJS.Vector3[] = [];
-  const normals: LJS.Vector3[] = [];
-  for (let index = 0; index < data.vertices.length; index += 2) {
-    points.push(LJS.vec3(data.vertices[index], 0, data.vertices[index + 1]));
-    normals.push(LJS.vec3(0, 1, 0));
-  }
-  mesh.addTriangles(points, Array.from(data.indices), normals);
-  mesh.doubleSided = true;
-  return mesh;
-}
-
-function drawWorld(): void {
-  for (const tile of tileCache.values()) {
-    if (!desiredKeys.has(tileKey(tile))) continue;
-    const origin = camera.tilePosition(tile);
-    const span = camera.tileSpan(tile.z);
-    LJS.render3D.drawBox(
-      LJS.vec3(origin.x + span / 2, -0.05, origin.z + span / 2),
-      LJS.vec3(span * 0.998, 0.1, span * 0.998),
-      LJS.rgb(0.66, 0.70, 0.61),
-    );
-
-    if (tile.grass) {
-      LJS.render3D.drawMesh(tile.grass, LJS.vec3(origin.x, 0.012, origin.z), undefined, grassColor);
-    }
-    if (tile.water) {
-      LJS.render3D.drawMesh(tile.water, LJS.vec3(origin.x, 0.024, origin.z), undefined, waterColor);
-    }
-
-    for (let offset = 0; offset < tile.buildings.length; offset += 6) {
-      const x = tile.buildings[offset];
-      const z = tile.buildings[offset + 1];
-      const width = tile.buildings[offset + 2];
-      const depth = tile.buildings[offset + 3];
-      const base = tile.buildings[offset + 4];
-      const height = tile.buildings[offset + 5];
-      const heightFactor = LJS.clamp(height / 6, 0, 1);
-      const color = LJS.hsl(0.57, 0.16, 0.74 - heightFactor * 0.24);
-      LJS.render3D.drawBox(
-        LJS.vec3(origin.x + x, base + height / 2, origin.z + z),
-        LJS.vec3(width, height, depth),
-        color,
-      );
-    }
-  }
-}
-
 function setCity(key: CityKey): void {
   const city = cities[key];
-  camera.setCenter(city.lng, city.lat);
-  camera.setDistance(55);
+  cameraController.setCenter(city.lng, city.lat);
+  cameraController.setDistance(55);
   cityButtons.forEach((button) => {
     const selected = button.dataset.location === key;
     button.classList.toggle('is-active', selected);
@@ -198,6 +250,14 @@ function setCity(key: CityKey): void {
 cityButtons.forEach((button) => button.addEventListener('click', () => {
   if (button.dataset.location && button.dataset.location in cities) setCity(button.dataset.location as CityKey);
 }));
+
+window.addEventListener('resize', () => {
+  cameraController.resize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  lastStreamKey = '';
+  updateWantedTiles(true);
+});
 
 async function initializeTiles(): Promise<void> {
   statusElement.textContent = 'CONNECTING TO OPENFREEMAP';
@@ -216,34 +276,31 @@ async function initializeTiles(): Promise<void> {
   sourceMaxZoom = Math.min(14, Math.max(0, Number.isFinite(advertisedMaxZoom) ? Math.floor(advertisedMaxZoom) : 14));
   sourceZoom = sourceMaxZoom;
   tiles.configure(tileTemplate);
-  statusElement.textContent = 'STREAMING BUILDINGS';
   updateWantedTiles(true);
 }
 
-function gameInit(): void {
-  new LJS.Render3DPlugin();
-  const clearColor = LJS.rgb(0.86, 0.89, 0.84);
-  LJS.setCanvasClearColor(clearColor);
-  LJS.render3D.ambientColor = LJS.rgb(0.78, 0.80, 0.72);
-  LJS.render3D.sunColor = LJS.rgb(1, 0.96, 0.86);
-  LJS.render3D.sunDirection = LJS.vec3(-0.4, 1, -0.55);
-  LJS.render3D.fogColor = clearColor;
-  LJS.render3D.onRenderOpaque = drawWorld;
-  void initializeTiles().catch((error: unknown) => {
-    console.error('Could not initialize OpenFreeMap buildings:', error);
-    statusElement.textContent = 'TILE SOURCE UNAVAILABLE';
-  });
-}
-
-function gameUpdate(): void {
-  camera.update();
-  updateWantedTiles();
+function animate(now: number): void {
+  requestAnimationFrame(animate);
+  const dt = Math.min((now - previousFrame) / 1000, 0.05);
+  previousFrame = now;
+  cameraController.update(dt);
+  if (scene.fog instanceof THREE.Fog) {
+    scene.fog.near = cameraController.cameraDistance * 5;
+    scene.fog.far = cameraController.cameraDistance * 24;
+  }
+  for (const tile of tileCache.values()) {
+    tile.group.position.copy(cameraController.tilePosition(tile));
+    tile.group.visible = desiredKeys.has(tileKey(tile));
+  }
   updateReadout();
+  updateWantedTiles();
+  renderer.render(scene, camera);
 }
-
-function gameRender(): void {}
-function gameUpdatePost(): void {}
-function gameRenderPost(): void {}
 
 setCity('san-francisco');
-void LJS.engineInit(gameInit, gameUpdate, gameUpdatePost, gameRender, gameRenderPost, [], worldElement);
+let previousFrame = performance.now();
+requestAnimationFrame(animate);
+void initializeTiles().catch((error: unknown) => {
+  console.error('Could not initialize OpenFreeMap map tiles:', error);
+  statusElement.textContent = 'TILE SOURCE UNAVAILABLE';
+});
