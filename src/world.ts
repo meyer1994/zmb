@@ -41,7 +41,6 @@ export class World {
   private desiredKeys = new Set<string>();
   private sourceZoom = 14;
   private hoveredBuilding: { tileKey: string; index: number; originalColors: Float32Array } | null = null;
-  private readonly clock = new THREE.Clock();
 
   constructor(root: HTMLElement) {
     this.scene.background = new THREE.Color('#dce3d5');
@@ -110,19 +109,6 @@ export class World {
     this.cameraController?.resize(width, height);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.setSize(width, height);
-  }
-
-  start(update: (dt: number) => void): void {
-    this.clock.start();
-    this.renderer.setAnimationLoop(() => {
-      update(Math.min(this.clock.getDelta(), 0.05));
-      this.render();
-    });
-  }
-
-  stop(): void {
-    this.renderer.setAnimationLoop(null);
-    this.clock.stop();
   }
 
   render(): void {

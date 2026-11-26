@@ -388,7 +388,7 @@ export class TileDecoder {
   }
 }
 
-const TILE_STREAM_CONFIG = { maxConcurrentDownloads: 6, maxCacheSize: 169, minBuildingZoom: 13, maxBuildingZoom: 14 };
+const TILE_STREAM_CONFIG = { maxConcurrentDownloads: 6, maxCacheSize: 169, minBuildingZoom: 13, maxBuildingZoom: 14, tileBufferRadius: 3 };
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 
 /** Loads camera-visible vector tiles and emits typed lifecycle events. */
@@ -406,7 +406,6 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
   private lastStreamKey = '';
   private ready = false;
   private centerTile: TileCoordinate = { x: 8192, y: 8192, z: 14 };
-  private cameraDistance = 200;
 
   constructor() {
     super();
@@ -416,14 +415,9 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
     });
   }
 
-  /** Set the current canonical/unwrapped XYZ tile center. */
+  /** Load around the supplied XYZ tile center, clamping zoom to the source range. */
   load(x: number, y: number, z: number): void {
     this.setCenterTile(x, y, z);
-    this.updateWantedTiles();
-  }
-
-  updateCameraDistance(distance: number): void {
-    this.cameraDistance = clamp(distance, 3, 900);
     this.updateWantedTiles();
   }
 
@@ -454,8 +448,7 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
   private updateWantedTiles(force = false): void {
     if (!this.ready) return;
     const center = this.centerTile;
-    const distanceInTiles = this.cameraDistance / this.tileSpan(this.sourceZoom);
-    const radius = clamp(Math.ceil(distanceInTiles * 0.65) + 1, 2, 6);
+    const radius = TILE_STREAM_CONFIG.tileBufferRadius;
     const streamKey = `${this.sourceZoom}/${center.x}/${center.y}/${radius}`;
     if (!force && streamKey === this.lastStreamKey) return;
     this.lastStreamKey = streamKey;
@@ -525,13 +518,14 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
 
   private setCenterTile(x: number, y: number, requestedZoom: number): void {
     const inputZoom = Math.max(0, Math.floor(requestedZoom));
-    const zoom = Math.min(inputZoom, this.sourceMaxZoom);
+    const minZoom = Math.min(TILE_STREAM_CONFIG.minBuildingZoom, this.sourceMaxZoom);
+    const zoom = clamp(inputZoom, minZoom, this.sourceMaxZoom);
     const scale = 2 ** (inputZoom - zoom);
     const count = 2 ** zoom;
     this.sourceZoom = zoom;
     this.centerTile = {
-      x: Math.floor(x / scale),
-      y: clamp(Math.floor(y / scale), 0, count - 1),
+      x: scale >= 1 ? Math.floor(x / scale) : Math.floor((x + 0.5) / scale),
+      y: clamp(scale >= 1 ? Math.floor(y / scale) : Math.floor((y + 0.5) / scale), 0, count - 1),
       z: zoom,
     };
     this.lastStreamKey = '';
@@ -540,7 +534,7 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
   private tileSpan(zoom: number): number { return WORLD_SIZE / (2 ** zoom); }
 
   private evictTiles(center: TileCoordinate): void {
-    const keepRadius = clamp(Math.ceil((this.cameraDistance / this.tileSpan(this.sourceZoom)) * 0.65) + 2, 3, 7);
+    const keepRadius = TILE_STREAM_CONFIG.tileBufferRadius + 1;
     const complete = this.desiredKeys.size > 0 && [...this.desiredKeys].every((key) => this.cache.has(key));
     for (const [key, tile] of [...this.cache.entries()]) {
       if (complete) {
