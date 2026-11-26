@@ -1,10 +1,57 @@
 import * as THREE from 'three';
 import { VectorTile } from '@mapbox/vector-tile';
 import type { VectorTileFeature, VectorTileLayer } from '@mapbox/vector-tile';
-
 import { PbfReader } from 'pbf';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { BUILDING_PALETTE, LAND_PALETTE, ROAD_PALETTE, materials } from './tile-materials.ts';
+import TypedEmitterModule from 'tiny-typed-emitter';
+import type { TypedEmitter as TypedEmitterInstance } from 'tiny-typed-emitter';
+
+export const BUILDING_PALETTE = ['#d4be96', '#c7b189', '#dfcba5', '#bda77f', '#e0c99c', '#cdbb9d'];
+export const LAND_PALETTE = {
+  grass: '#adbf8b',
+  park: '#9eb47b',
+  wood: '#81986d',
+  pitch: '#c0bd8d',
+};
+export const ROAD_PALETTE = {
+  motorway: '#d5ad75',
+  primary: '#e4c38d',
+  secondary: '#ead7b1',
+  local: '#f0e5cf',
+  path: '#d7c5a0',
+  bridge: '#ddc292',
+};
+
+const makeFlatMaterial = (color: string) => new THREE.MeshBasicMaterial({
+  color,
+  side: THREE.DoubleSide,
+  depthTest: false,
+  depthWrite: false,
+  toneMapped: false,
+});
+const makeFlatVertexMaterial = () => new THREE.MeshBasicMaterial({
+  color: '#ffffff',
+  vertexColors: true,
+  side: THREE.DoubleSide,
+  depthTest: false,
+  depthWrite: false,
+  toneMapped: false,
+});
+
+export const materials = {
+  flat: {
+    ground: makeFlatMaterial('#aab88c'),
+    land: makeFlatVertexMaterial(),
+    water: makeFlatMaterial('#82b5bd'),
+    building: makeFlatVertexMaterial(),
+    road: makeFlatVertexMaterial(),
+  },
+  ground: new THREE.MeshStandardMaterial({ color: '#aab88c', roughness: 1, flatShading: true }),
+  land: new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 1, flatShading: true }),
+  water: new THREE.MeshStandardMaterial({ color: '#82b5bd', roughness: 0.88, flatShading: true }),
+  building: new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.94, flatShading: true }),
+  road: new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 1, flatShading: true, side: THREE.DoubleSide }),
+};
 
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
 const TILE_EXTENT_FALLBACK = 4096;
@@ -22,6 +69,11 @@ export interface ConvertedTileMesh {
   isTerrain: boolean;
   renderOrder: number;
   baseRenderOrder: number;
+}
+export interface ConvertedTileData {
+  meshes: ConvertedTileMesh[];
+  buildingBounds: Float32Array;
+  transferables: Transferable[];
 }
 
 function latitudeAtTileY(y: number, zoom: number): number {
@@ -249,6 +301,7 @@ function buildTile(vectorTile: VectorTile, descriptor: TileConversionDescriptor)
   // At small vector-tile zooms there are no buildings; render land/water/roads as
   // ordered flat layers instead of relying on sub-pixel height offsets and depth precision.
   const flatMode = descriptor.tileZoom <= 12;
+  const buildingBounds: number[] = [];
   const buildingColors = new Map<string, string>();
   const waterBuckets = new Map<string, THREE.BufferGeometry[]>([['water', []]]);
   const landBuckets = new Map<string, THREE.BufferGeometry[]>([['grass', []], ['park', []], ['wood', []], ['pitch', []]]);
@@ -303,7 +356,13 @@ function buildTile(vectorTile: VectorTile, descriptor: TileConversionDescriptor)
       const index = featureMaterialIndex(feature, i);
       const bucket = `building-${index}`;
       const units = unitsForLayer(buildingsLayer);
-      for (const geometry of polygonGeometries(feature.loadGeometry(), units, height - base, true)) {
+      const rings = feature.loadGeometry();
+      for (const polygon of splitPolygonRings(rings)) {
+        const xs = polygon.outer.map((point) => point.x * units);
+        const zs = polygon.outer.map((point) => point.y * units);
+        buildingBounds.push(Math.min(...xs), Math.max(...xs), Math.min(...zs), Math.max(...zs), height);
+      }
+      for (const geometry of polygonGeometries(rings, units, height - base, true)) {
         geometry.translate(0, base, 0);
         addBucket(buildings, bucket, geometry);
       }
@@ -347,12 +406,13 @@ function buildTile(vectorTile: VectorTile, descriptor: TileConversionDescriptor)
   mergeBuckets(group, waterBuckets, new Map([['water', flatMode ? materials.flat.water : materials.water]]), flatMode ? 0 : 0.05, 2, flatMode ? 'flat-water' : 'water');
   mergeColorBuckets(group, buildings, buildingColors, flatMode ? materials.flat.building : materials.building, 0, 3, flatMode ? 'flat-building' : 'building');
   mergeColorBuckets(group, roadBuckets, ROAD_PALETTE, flatMode ? materials.flat.road : materials.road, 0, 4, flatMode ? 'flat-road' : 'road');
+  group.userData.buildingBounds = new Float32Array(buildingBounds);
 
   return group;
 }
 
 
-function serializeTileGroup(group: THREE.Group): { meshes: ConvertedTileMesh[]; transferables: Transferable[] } {
+function serializeTileGroup(group: THREE.Group): ConvertedTileData {
   const transferables: Transferable[] = [];
   const meshes: ConvertedTileMesh[] = group.children.map((object) => {
     const mesh = object as THREE.Mesh;
@@ -385,10 +445,254 @@ function serializeTileGroup(group: THREE.Group): { meshes: ConvertedTileMesh[]; 
       baseRenderOrder: mesh.userData.baseRenderOrder ?? mesh.renderOrder,
     };
   });
-  return { meshes, transferables };
+  const buildingBounds = group.userData.buildingBounds as Float32Array;
+  transferables.push(buildingBounds.buffer as ArrayBuffer);
+  return { meshes, buildingBounds, transferables };
 }
 
-export function convertTile(bytes: ArrayBuffer, descriptor: TileConversionDescriptor): { meshes: ConvertedTileMesh[]; transferables: Transferable[] } {
+function convertTileInWorker(bytes: ArrayBuffer, descriptor: TileConversionDescriptor): ConvertedTileData {
   const vectorTile = new VectorTile(new PbfReader(new Uint8Array(bytes)));
   return serializeTileGroup(buildTile(vectorTile, descriptor));
 }
+
+
+export interface TileCoordinate { x: number; y: number; z: number }
+export interface DownloadedTile extends TileCoordinate { bytes: Uint8Array }
+export interface ConvertedTileScene { group: THREE.Group; buildingBounds: Float32Array }
+
+interface TilePipelineEvents {
+  workerReady: () => void;
+  downloadStarted: (tile: TileCoordinate) => void;
+  downloaded: (tile: TileCoordinate) => void;
+  convertStarted: (tile: TileCoordinate) => void;
+  converted: (tile: TileCoordinate) => void;
+  error: (detail: { stage: 'download' | 'convert' | 'worker'; tile?: TileCoordinate; error: Error }) => void;
+}
+interface WorkerRequest {
+  type: 'convert';
+  id: number;
+  bytes: ArrayBuffer;
+  descriptor: TileConversionDescriptor;
+}
+interface WorkerResponse {
+  type: 'ready' | 'converted' | 'error';
+  id?: number;
+  meshes?: ConvertedTileMesh[];
+  buildingBounds?: Float32Array;
+  error?: string;
+}
+interface WorkerScope {
+  addEventListener(type: 'message', listener: (event: MessageEvent<WorkerRequest>) => void): void;
+  postMessage(message: unknown, transfer?: Transferable[]): void;
+}
+interface ConversionJob {
+  tile: TileCoordinate;
+  resolve: (value: ConvertedTileScene) => void;
+  reject: (error: Error) => void;
+}
+
+type EventEmitterConstructor = new () => TypedEmitterInstance<TilePipelineEvents>;
+const TypedEmitterConstructor = (TypedEmitterModule as unknown as { TypedEmitter: EventEmitterConstructor }).TypedEmitter;
+
+/** MVT fetch/decode/scene-conversion pipeline with observable lifecycle hooks. */
+export class TilePipeline {
+  private tileTemplate: string | null = null;
+  private maxZoom = 14;
+  private workerInstance: Worker | null = null;
+  private workerInitPromise: Promise<void> | null = null;
+  private nextJobId = 1;
+  private readonly jobs = new Map<number, ConversionJob>();
+  private readonly events: TypedEmitterInstance<TilePipelineEvents> = new TypedEmitterConstructor();
+
+  readonly worker = {
+    init: (): Promise<void> => this.initWorker(),
+    terminate: (): void => this.terminateWorker(),
+  };
+
+  configure(tileTemplate: string, maxZoom: number): void {
+    this.tileTemplate = tileTemplate;
+    this.maxZoom = Math.min(14, Math.max(0, Math.floor(maxZoom)));
+  }
+
+  on<K extends keyof TilePipelineEvents>(event: K, listener: TilePipelineEvents[K]): () => void {
+    this.events.on(event, listener);
+    return () => { this.events.off(event, listener); };
+  }
+
+  async download(x: number, y: number, z: number): Promise<DownloadedTile> {
+    if (!this.tileTemplate) throw new Error('Tile pipeline is not configured');
+    if (![x, y, z].every(Number.isFinite)) throw new TypeError('Tile x, y and z must be finite numbers');
+    const zoom = Math.min(this.maxZoom, Math.max(0, Math.floor(z)));
+    const count = 2 ** zoom;
+    const tileX = ((Math.floor(x) % count) + count) % count;
+    const tileY = Math.floor(y);
+    const coordinate = { x: tileX, y: tileY, z: zoom };
+    if (tileY < 0 || tileY >= count) throw new RangeError(`Tile y=${tileY} is outside zoom ${zoom}`);
+    const url = this.tileTemplate.replace('{z}', String(zoom)).replace('{x}', String(tileX)).replace('{y}', String(tileY));
+
+    this.emit('downloadStarted', coordinate);
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status} for tile ${zoom}/${tileX}/${tileY}`);
+      const tile: DownloadedTile = { ...coordinate, bytes: new Uint8Array(await response.arrayBuffer()) };
+      this.emit('downloaded', coordinate);
+      return tile;
+    } catch (cause) {
+      const error = cause instanceof Error ? cause : new Error(String(cause));
+      this.emit('error', { stage: 'download', tile: coordinate, error });
+      throw error;
+    }
+  }
+
+  async convert(tile: DownloadedTile, descriptor: TileConversionDescriptor): Promise<ConvertedTileScene> {
+    await this.initWorker();
+    if (!this.workerInstance) throw new Error('Tile conversion worker is unavailable');
+    const id = this.nextJobId++;
+    const coordinate = { x: tile.x, y: tile.y, z: tile.z };
+    this.emit('convertStarted', coordinate);
+
+    return new Promise<ConvertedTileScene>((resolve, reject) => {
+      this.jobs.set(id, { tile: coordinate, resolve, reject });
+      try {
+        const buffer = tile.bytes.buffer as ArrayBuffer;
+        this.workerInstance!.postMessage({
+          type: 'convert',
+          id,
+          bytes: buffer,
+          descriptor,
+        } satisfies WorkerRequest, [buffer]);
+      } catch (cause) {
+        this.jobs.delete(id);
+        const error = cause instanceof Error ? cause : new Error(String(cause));
+        this.emit('error', { stage: 'convert', tile: coordinate, error });
+        reject(error);
+      }
+    });
+  }
+
+  private initWorker(): Promise<void> {
+    if (this.workerInitPromise) return this.workerInitPromise;
+    this.workerInitPromise = new Promise<void>((resolve, reject) => {
+      const worker = new Worker(new URL('./tiles.ts', import.meta.url), { type: 'module' });
+      this.workerInstance = worker;
+      let ready = false;
+
+      worker.addEventListener('message', (event: MessageEvent<WorkerResponse>) => {
+        const response = event.data;
+        if (response.type === 'ready') {
+          ready = true;
+          this.emit('workerReady');
+          resolve();
+          return;
+        }
+        if (response.id === undefined) return;
+        const job = this.jobs.get(response.id);
+        if (!job) return;
+        this.jobs.delete(response.id);
+        if (response.type === 'error' || !response.meshes || !response.buildingBounds) {
+          const error = new Error(response.error ?? 'Tile conversion failed');
+          this.emit('error', { stage: 'convert', tile: job.tile, error });
+          job.reject(error);
+          return;
+        }
+        try {
+          const sceneTile = {
+            group: this.createGroup(response.meshes),
+            buildingBounds: response.buildingBounds,
+          };
+          this.emit('converted', job.tile);
+          job.resolve(sceneTile);
+        } catch (cause) {
+          const error = cause instanceof Error ? cause : new Error(String(cause));
+          this.emit('error', { stage: 'convert', tile: job.tile, error });
+          job.reject(error);
+        }
+      });
+
+      worker.addEventListener('error', (event: ErrorEvent) => {
+        const error = new Error(event.message || 'Tile worker failed');
+        this.emit('error', { stage: 'worker', error });
+        for (const job of this.jobs.values()) job.reject(error);
+        this.jobs.clear();
+        if (!ready) reject(error);
+      });
+    });
+    return this.workerInitPromise;
+  }
+
+  private createGroup(meshes: ConvertedTileMesh[]): THREE.Group {
+    const group = new THREE.Group();
+    const materialByKey: Record<string, THREE.Material> = {
+      ground: materials.ground,
+      'flat-ground': materials.flat.ground,
+      land: materials.land,
+      'flat-land': materials.flat.land,
+      water: materials.water,
+      'flat-water': materials.flat.water,
+      building: materials.building,
+      'flat-building': materials.flat.building,
+      road: materials.road,
+      'flat-road': materials.flat.road,
+    };
+
+    for (const data of meshes) {
+      const material = materialByKey[data.materialKey];
+      if (!material) throw new Error(`Unknown converted tile material: ${data.materialKey}`);
+      const geometry = new THREE.BufferGeometry();
+      for (const [name, attribute] of Object.entries(data.attributes)) {
+        geometry.setAttribute(name, new THREE.BufferAttribute(attribute.array, attribute.itemSize, attribute.normalized));
+      }
+      if (data.index) geometry.setIndex(new THREE.BufferAttribute(data.index.array, 1));
+      geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(...data.bounds.center), data.bounds.radius);
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.renderOrder = data.renderOrder;
+      mesh.userData.baseRenderOrder = data.baseRenderOrder;
+      mesh.userData.materialKey = data.materialKey;
+      mesh.userData.isTerrain = data.isTerrain;
+      mesh.frustumCulled = true;
+      group.add(mesh);
+    }
+    return group;
+  }
+
+  private terminateWorker(): void {
+    this.workerInstance?.terminate();
+    this.workerInstance = null;
+    this.workerInitPromise = null;
+    const error = new Error('Tile worker terminated');
+    for (const job of this.jobs.values()) job.reject(error);
+    this.jobs.clear();
+  }
+
+  private emit<K extends keyof TilePipelineEvents>(event: K, ...args: Parameters<TilePipelineEvents[K]>): void {
+    this.events.emit(event, ...args);
+  }
+}
+
+export const tiles = new TilePipeline();
+
+function installTileWorkerProtocol(): void {
+  const scope = self as unknown as WorkerScope;
+  scope.addEventListener('message', (event) => {
+    const request = event.data;
+    if (request.type !== 'convert') return;
+    try {
+      const result = convertTileInWorker(request.bytes, request.descriptor);
+      scope.postMessage({
+        type: 'converted',
+        id: request.id,
+        meshes: result.meshes,
+        buildingBounds: result.buildingBounds,
+      }, result.transferables);
+    } catch (cause) {
+      scope.postMessage({
+        type: 'error',
+        id: request.id,
+        error: cause instanceof Error ? cause.message : String(cause),
+      });
+    }
+  });
+  scope.postMessage({ type: 'ready' });
+}
+
+if (typeof document === 'undefined') installTileWorkerProtocol();

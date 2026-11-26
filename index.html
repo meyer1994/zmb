@@ -3,52 +3,61 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#dfe5d4" />
-    <meta name="description" content="A blocky 3D world generated from streamed OpenFreeMap vector tiles." />
+    <meta name="theme-color" content="#10151a" />
+    <meta name="description" content="A live vector-tile city with pedestrians avoiding building footprints." />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <title>Blockworld — live vector world</title>
+    <title>Blockworld — City Walkers</title>
   </head>
   <body>
     <main class="world-shell">
-      <div id="world" aria-label="Streamed 3D world rendered from OpenFreeMap tiles"></div>
+      <div id="world" aria-label="Interactive city map with pedestrians walking around buildings"></div>
       <div class="world-fade" aria-hidden="true"></div>
 
-      <header class="topbar">
-        <a class="brand" href="#" aria-label="Blockworld">
-          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-          <span>block<span class="brand-light">world</span></span>
-        </a>
-        <div class="connection"><i class="connection-dot"></i><span id="world-status">CONNECTING TO VECTOR TILES</span></div>
-        <div class="top-actions">
-          <button class="rotate-button" id="rotate-view" type="button" aria-label="Rotate the camera 90 degrees"><span aria-hidden="true">↻</span> Rotate 90°</button>
-          <button class="reset-button" id="reset-view" type="button"><span aria-hidden="true">↺</span> Reset view</button>
-        </div>
+      <header class="tactical-status">
+        <div class="status-brand"><span class="status-mark">B</span><span>BLOCKWORLD <i>// CITY WALKERS</i></span></div>
+        <div class="connection"><i class="connection-dot"></i><span id="world-status">CONNECTING TILES</span></div>
+        <div class="map-readout"><span id="coordinates">—</span><span><b id="tile-count">00</b> CHUNKS</span></div>
       </header>
 
-      <section class="intro-card">
-        <p class="eyebrow"><span></span> LIVE WORLD / 01</p>
-        <h1>Earth,<br /><em>reimagined.</em></h1>
-        <p class="intro-copy">Real building footprints, roads and bridges.<br />Generated into a blocky 3D world from live map tiles.</p>
-        <div class="stream-readout">
-          <span class="readout-label">VECTOR CHUNKS LOADED</span>
-          <strong id="tile-count">0</strong>
-        </div>
-      </section>
-
       <nav class="location-picker" aria-label="Jump to a city">
-        <span class="picker-label">EXPLORE</span>
-        <button class="location-chip is-active" data-location="san-francisco" type="button">San Francisco</button>
-        <button class="location-chip" data-location="lisbon" type="button">Lisbon</button>
-        <button class="location-chip" data-location="tokyo" type="button">Tokyo</button>
+        <span class="picker-label">CITY</span>
+        <button class="location-chip is-active" data-location="san-francisco" type="button">SAN FRANCISCO</button>
+        <button class="location-chip" data-location="lisbon" type="button">LISBON</button>
+        <button class="location-chip" data-location="tokyo" type="button">TOKYO</button>
       </nav>
 
-      <aside class="camera-hud" aria-label="Camera controls and position">
-        <div class="hud-heading"><span>WORLD CAMERA</span><span class="hud-live">STREAMING</span></div>
-        <div class="camera-hint">Drag / two-finger scroll to pan <b>·</b> Pinch / Shift+scroll to zoom <b>·</b> Q / E rotate</div>
-        <div class="fixed-angle">FIXED ISOMETRIC TILT · 52°</div>
-        <div class="camera-coordinate" id="coordinates">—</div>
+      <aside class="stats-panel" aria-label="Pedestrian simulation statistics">
+        <div class="panel-title"><span>SIMULATION</span><span id="game-phase" class="phase-pill">WALKING</span></div>
+        <div class="stat-line"><span>People</span><strong id="game-population">240</strong></div>
+        <div class="stat-line"><span>Building footprints</span><strong id="game-buildings">0</strong></div>
+        <div class="stat-line"><span>Elapsed</span><strong id="game-time">00:00</strong></div>
       </aside>
-      <div class="data-credit">VECTOR DATA <span>·</span> <a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OPENFREEMAP</a> / <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OPENSTREETMAP</a></div>
+
+      <section class="unit-dock" aria-label="Pedestrian simulation information">
+        <div class="dock-heading"><span class="dock-kicker">PEDESTRIAN SIMULATION</span><strong id="selected-unit">240 WALKERS</strong></div>
+        <p class="game-message" id="game-message">People wander through the city and avoid building footprints.</p>
+      </section>
+
+      <aside class="simulation-controls" aria-label="Simulation controls">
+        <div class="speed-row"><span>SIM SPEED</span>
+          <button class="speed-button is-active" data-speed="1" type="button">1×</button>
+          <button class="speed-button" data-speed="2" type="button">2×</button>
+          <button class="speed-button" data-speed="4" type="button">4×</button>
+          <button class="speed-button" data-speed="8" type="button">8×</button>
+          <strong id="clock-readout">00:00</strong>
+        </div>
+        <div class="control-row">
+          <button class="control-button" id="restart-walkers" type="button">Reset walkers</button>
+          <button class="control-button main-control" id="toggle-walkers" type="button">Pause</button>
+        </div>
+        <div class="camera-row">
+          <span>FIXED ISO · 52°</span>
+          <button id="rotate-view" type="button" aria-label="Rotate map 90 degrees">↻ ROTATE</button>
+          <button id="reset-view" type="button">RE-CENTER</button>
+        </div>
+      </aside>
+
+      <div class="data-credit">VECTOR DATA · <a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OPENFREEMAP</a> / <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OPENSTREETMAP</a></div>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

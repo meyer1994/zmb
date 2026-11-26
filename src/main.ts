@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { materials } from './tile-materials.ts';
-import type { ConvertedBufferAttribute, ConvertedTileMesh, TileConversionDescriptor } from './tile-converter.ts';
+import { PedestrianSimulation } from './game.ts';
+import { tiles } from './tiles.ts';
 import './style.css';
 
 interface TileCoordinate {
@@ -16,16 +16,7 @@ interface TileDescriptor extends TileCoordinate {
 
 interface TileRecord extends TileCoordinate {
   group: THREE.Group;
-  rawX: number;
-  tileY: number;
-  tileZoom: number;
-}
-
-interface DownloadedTile {
-  x: number;
-  y: number;
-  z: number;
-  bytes: Uint8Array;
+  buildingBounds: Float32Array;
 }
 
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
@@ -77,45 +68,29 @@ scene.add(fill);
 
 const tileRoot = new THREE.Group();
 scene.add(tileRoot);
-const tileWorker = new Worker(new URL('./tile-worker.ts', import.meta.url), { type: 'module' });
-const tileConversionJobs = new Map<number, { resolve: (group: THREE.Group) => void; reject: (error: Error) => void }>();
-let nextTileConversionId = 1;
 const tileGroups = new Map<string, TileRecord>();
 const pendingTiles = new Set<string>();
 const queuedTiles: TileDescriptor[] = [];
 let desiredTileKeys = new Set<string>();
 let desiredTileDescriptors = new Map<string, TileDescriptor>();
 let activeTileRequests = 0;
-let tileTemplate: string | null = null;
 let sourceTileZoom = 14;
 let maxSourceTileZoom = 14;
 let worldReady = false;
 let tileErrorCount = 0;
 
-tileWorker.addEventListener('message', (event) => {
-  const { id, meshes, error } = event.data;
-  const job = tileConversionJobs.get(id);
-  if (!job) return;
-  tileConversionJobs.delete(id);
-  if (error) {
-    job.reject(new Error(error.message));
-    return;
-  }
-  try {
-    job.resolve(createTileGroup(meshes));
-  } catch (conversionError) {
-    job.reject(conversionError instanceof Error ? conversionError : new Error(String(conversionError)));
-  }
+tiles.on('workerReady', () => {
+  if (!worldReady) statusElement.textContent = 'TILE WORKER READY';
 });
-
-tileWorker.addEventListener('error', (event) => {
-  const error = new Error(event.message || 'Tile conversion worker failed');
-  for (const job of tileConversionJobs.values()) job.reject(error);
-  tileConversionJobs.clear();
+tiles.on('error', ({ stage, tile, error }) => {
+  const address = tile ? ` ${tile.z}/${tile.x}/${tile.y}` : '';
+  console.warn(`Tile pipeline ${stage}${address}`, error);
 });
 
 const start = cities['san-francisco'];
 const cameraTarget = { x: longitudeToWorldX(start.lng), z: latitudeToWorldY(start.lat) };
+const pedestrianSimulation = new PedestrianSimulation(scene, cameraTarget.x, cameraTarget.z);
+const simulationClock = new THREE.Clock();
 const FIXED_ELEVATION = THREE.MathUtils.degToRad(52);
 const ROTATION_STEP = Math.PI / 2;
 let azimuth = Math.PI / 4;
@@ -329,11 +304,7 @@ function updateWantedTiles(force = false): void {
   // Discard obsolete hidden candidates, but keep the currently visible tile set
   // on screen until every tile for the new view/LOD has finished loading.
   for (const [key, record] of tileGroups) {
-    if (!desiredTileKeys.has(key) && !record.group.visible) {
-      tileRoot.remove(record.group);
-      disposeGroup(record.group);
-      tileGroups.delete(key);
-    }
+    if (!desiredTileKeys.has(key) && !record.group.visible) removeTile(key, record);
   }
 
   for (const descriptor of wanted.values()) {
@@ -359,6 +330,7 @@ function removeTile(key: string, record: TileRecord): void {
   tileRoot.remove(record.group);
   disposeGroup(record.group);
   tileGroups.delete(key);
+  pedestrianSimulation.removeBuildingTile(key);
 }
 
 function updateProgressiveTileSet(): void {
@@ -437,93 +409,23 @@ function pumpTileQueue(): void {
   }
 }
 
-async function downloadTile(x: number, y: number, z: number): Promise<DownloadedTile> {
-  if (!tileTemplate) throw new Error('Vector tile source is not initialized');
-  if (![x, y, z].every(Number.isFinite)) throw new TypeError('Tile x, y and z must be finite numbers');
-
-  const tileZoom = Math.min(maxSourceTileZoom, Math.max(0, Math.floor(z)));
-  const count = 2 ** tileZoom;
-  const tileX = normalizeTileX(Math.floor(x), count);
-  const tileY = Math.floor(y);
-  if (tileY < 0 || tileY >= count) throw new RangeError(`Tile y=${tileY} is outside zoom ${tileZoom}`);
-
-  const url = tileTemplate
-    .replace('{z}', String(tileZoom))
-    .replace('{x}', String(tileX))
-    .replace('{y}', String(tileY));
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`HTTP ${response.status} for tile ${tileZoom}/${tileX}/${tileY}`);
-  return { x: tileX, y: tileY, z: tileZoom, bytes: new Uint8Array(await response.arrayBuffer()) };
-}
-
-function convertTile(tileData: DownloadedTile, descriptor: TileDescriptor): Promise<THREE.Group> {
-  const id = nextTileConversionId++;
-  return new Promise<THREE.Group>((resolve, reject) => {
-    tileConversionJobs.set(id, { resolve, reject });
-    try {
-      tileWorker.postMessage({
-        id,
-        bytes: tileData.bytes.buffer,
-        descriptor: { tileY: descriptor.tileY, tileZoom: descriptor.tileZoom },
-      }, [tileData.bytes.buffer]);
-    } catch (error) {
-      tileConversionJobs.delete(id);
-      reject(error);
-    }
-  });
-}
-
-function createTileGroup(meshData: ConvertedTileMesh[]): THREE.Group {
-  const group = new THREE.Group();
-  const materialByKey: Record<string, THREE.Material> = {
-    ground: materials.ground,
-    'flat-ground': materials.flat.ground,
-    land: materials.land,
-    'flat-land': materials.flat.land,
-    water: materials.water,
-    'flat-water': materials.flat.water,
-    building: materials.building,
-    'flat-building': materials.flat.building,
-    road: materials.road,
-    'flat-road': materials.flat.road,
-  };
-
-  for (const data of meshData) {
-    const material = materialByKey[data.materialKey];
-    if (!material) throw new Error(`Unknown converted tile material: ${data.materialKey}`);
-    const geometry = new THREE.BufferGeometry();
-    for (const [name, attribute] of Object.entries(data.attributes) as [string, ConvertedBufferAttribute][]) {
-      geometry.setAttribute(name, new THREE.BufferAttribute(attribute.array, attribute.itemSize, attribute.normalized));
-    }
-    if (data.index) geometry.setIndex(new THREE.BufferAttribute(data.index.array, 1));
-    geometry.boundingSphere = new THREE.Sphere(
-      new THREE.Vector3(...data.bounds.center),
-      data.bounds.radius,
-    );
-
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.renderOrder = data.renderOrder;
-    mesh.userData.baseRenderOrder = data.baseRenderOrder;
-    mesh.userData.materialKey = data.materialKey;
-    mesh.userData.isTerrain = data.isTerrain;
-    mesh.frustumCulled = true;
-    group.add(mesh);
-  }
-  return group;
-}
-
 async function loadTile(descriptor: TileDescriptor): Promise<void> {
-  const tileData = await downloadTile(descriptor.urlX, descriptor.tileY, descriptor.tileZoom);
+  const tileData = await tiles.download(descriptor.urlX, descriptor.tileY, descriptor.tileZoom);
   if (!desiredTileKeys.has(descriptor.key)) return;
-  const group = await convertTile(tileData, descriptor);
+  const converted = await tiles.convert(tileData, { tileY: descriptor.tileY, tileZoom: descriptor.tileZoom });
   if (!desiredTileKeys.has(descriptor.key)) {
-    disposeGroup(group);
+    disposeGroup(converted.group);
     return;
   }
+  const group = converted.group;
   group.visible = true;
-  const record = { group, rawX: descriptor.rawX, tileY: descriptor.tileY, tileZoom: descriptor.tileZoom };
+  const record: TileRecord = { group, rawX: descriptor.rawX, tileY: descriptor.tileY, tileZoom: descriptor.tileZoom, buildingBounds: converted.buildingBounds };
   tileGroups.set(descriptor.key, record);
   tileRoot.add(group);
+  const tileCount = 2 ** descriptor.tileZoom;
+  const tileOriginX = (descriptor.rawX / tileCount) * EARTH_CIRCUMFERENCE;
+  const tileOriginZ = (descriptor.tileY / tileCount) * EARTH_CIRCUMFERENCE;
+  pedestrianSimulation.addBuildingTile(descriptor.key, tileOriginX, tileOriginZ, converted.buildingBounds);
   updateTilePositions();
   updateProgressiveTileSet();
   setStatus();
@@ -539,6 +441,7 @@ function updateCameraAndTiles(): void {
   // Keep every tile near the origin so large Mercator coordinates never reach the GPU.
   updateSourceTileZoom();
   tileRoot.position.set(0, 0, 0);
+  pedestrianSimulation.setOrigin(cameraTarget.x, cameraTarget.z);
   for (const record of tileGroups.values()) {
     const tileCount = 2 ** record.tileZoom;
     record.group.position.set(
@@ -571,10 +474,11 @@ async function initializeTileSource(): Promise<void> {
   if (!metadataResponse.ok) throw new Error(`Tile metadata request failed: ${metadataResponse.status}`);
   const metadata = await metadataResponse.json();
   if (!metadata.tiles?.length) throw new Error('The vector source did not provide tile URLs');
-  tileTemplate = metadata.tiles[0];
   const advertisedMaxZoom = Number(metadata.maxzoom ?? 14);
   maxSourceTileZoom = Math.min(14, Math.max(0, Number.isFinite(advertisedMaxZoom) ? Math.floor(advertisedMaxZoom) : 14));
   sourceTileZoom = Math.min(maxSourceTileZoom, Math.max(0, sourceTileZoom));
+  tiles.configure(metadata.tiles[0], maxSourceTileZoom);
+  await tiles.worker.init();
   cameraDistance = clampCameraDistance(cameraDistance);
   worldReady = true;
   statusElement.textContent = 'STREAMING VECTOR TILES';
@@ -588,6 +492,7 @@ function moveToCity(key: string): void {
   if (!city) return;
   cameraTarget.x = longitudeToWorldX(city.lng);
   cameraTarget.z = latitudeToWorldY(city.lat);
+  pedestrianSimulation.resetAt(cameraTarget.x, cameraTarget.z);
   cameraDistance = clampCameraDistance(3100);
   lastTileRange = '';
   locationButtons.forEach((button) => {
@@ -621,7 +526,8 @@ window.addEventListener('keydown', (event) => {
 
 renderer.domElement.addEventListener('contextmenu', (event) => event.preventDefault());
 renderer.domElement.addEventListener('pointerdown', (event) => {
-  dragging = { id: event.pointerId, groundPoint: screenToGround(event.clientX, event.clientY) };
+  const point = screenToGround(event.clientX, event.clientY);
+  dragging = { id: event.pointerId, groundPoint: point };
   renderer.domElement.setPointerCapture(event.pointerId);
   renderer.domElement.classList.add('is-dragging');
 });
@@ -678,6 +584,7 @@ window.addEventListener('resize', () => {
 function animate() {
   requestAnimationFrame(animate);
   updateCamera();
+  pedestrianSimulation.update(simulationClock.getDelta());
   renderer.render(scene, camera);
 }
 
