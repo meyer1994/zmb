@@ -1,6 +1,6 @@
-# Blockworld
+# Blockworld — 3D Building Viewer
 
-A Vite + Three.js city-walking prototype that fetches OpenFreeMap vector tiles, decodes their feature geometry in the browser, and builds a stylized 3D world. Buildings are extruded from footprints; streets and bridges are generated as meshes. Pedestrians wander through the city while avoiding loaded building footprints. Nearby chunks stream in and out as the camera moves.
+A lightweight LittleJS 3D viewer that streams OpenFreeMap vector tiles and displays building footprints as extruded blocks, with water and grass polygons on the ground. Tile fetching, decoding, and rendering run directly on the main thread; there are no web workers or simulation systems.
 
 ## Run locally
 
@@ -12,19 +12,19 @@ pnpm build
 pnpm preview
 ```
 
-`pnpm build` runs the TypeScript check before building. `pnpm preview` serves the production output.
+`pnpm build` runs the TypeScript check before creating the production build.
 
-## Simulation
+## Controls
 
-- Pedestrians roam around the selected city and are pushed out of building footprints decoded from the streamed vector tiles.
-- Use the speed buttons to accelerate the fixed-step simulation; pause or reset walkers at any time.
-- Movement is intentionally simple: people choose random nearby destinations and avoid building footprints, but do not yet follow streets or avoid one another.
+- Drag to pan; right-drag, middle-drag, or Shift + left-drag to orbit.
+- Scroll to zoom.
+- Use WASD or arrow keys to move the camera target.
+- Press `+` / `-` to zoom and `R` to reset the camera orientation and distance.
+- Use the city buttons to jump to San Francisco, Lisbon, or Tokyo.
 
 ## Notes
 
-- Vector data and the Liberty style metadata are served by [OpenFreeMap](https://openfreemap.org/); the app reads the style's vector-tile source but renders the geometry itself with Three.js.
-- `src/tiles.ts` exposes `tiles.download(x, y, z)`, `tiles.convert(tileData)`, `tiles.worker.init()`, and typed lifecycle hooks (`workerReady`, `downloaded`, `converted`, `error`). Decoding and mesh generation run in its worker; only transferable geometry buffers return to the main thread.
-- Adjust `TILE_STREAM_CONFIG.buffer.x/y` in `src/main.ts` to control extra tile rings prefetched beyond the viewport (default: one tile per edge).
-- The initial camera opens over San Francisco; use the location chips to jump to Lisbon or Tokyo.
-- Drag or two-finger scroll to pan; pinch to zoom (Shift+scroll also zooms). The camera keeps a fixed isometric tilt; use the Rotate 90° button or Q/E to snap the view around.
-- Buildings are used as 2D footprint obstacles for pedestrians; there is no vertical collision or street-routing system.
+- Vector tile metadata and building geometry come from [OpenFreeMap](https://openfreemap.org/) and [OpenStreetMap](https://www.openstreetmap.org/copyright).
+- `src/tiles.ts` fetches vector tiles and extracts building bounds plus triangulated water/grass polygons. `src/camera.ts` manages the damped camera and normalized Web Mercator coordinates; `src/main.ts` draws the scene with LittleJS and streams nearby tiles.
+- Tile coordinates use the normalized Web Mercator world convention: `floor(worldX * 2^z)`, `floor(worldY * 2^z)`. X is kept unwrapped for continuous panning and normalized for tile requests; Y is clamped to the valid world range.
+- Building footprints are represented as bounding boxes in this simplified viewer; roads, land cover, and simulation features have been removed.

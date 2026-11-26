@@ -3,60 +3,30 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#10151a" />
-    <meta name="description" content="A live vector-tile city with pedestrians avoiding building footprints." />
+    <meta name="theme-color" content="#dce3d5" />
+    <meta name="description" content="A LittleJS 3D building viewer powered by OpenFreeMap vector tiles." />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <title>Blockworld — City Walkers</title>
+    <title>Blockworld — 3D Buildings</title>
   </head>
   <body>
     <main class="world-shell">
-      <div id="world" aria-label="Interactive city map with pedestrians walking around buildings"></div>
-      <div class="world-fade" aria-hidden="true"></div>
-
-      <header class="tactical-status">
-        <div class="status-brand"><span class="status-mark">B</span><span>BLOCKWORLD <i>// CITY WALKERS</i></span></div>
-        <div class="connection"><i class="connection-dot"></i><span id="world-status">CONNECTING TILES</span></div>
-        <div class="map-readout"><span id="coordinates">—</span><span><b id="tile-count">00</b> CHUNKS</span></div>
+      <div id="world" aria-label="Interactive 3D building map"></div>
+      <header class="status-panel">
+        <div class="brand"><span class="status-mark">B</span><span>BLOCKWORLD <i>// BUILDING VIEWER</i></span></div>
+        <div class="connection"><i class="connection-dot"></i><span id="world-status">CONNECTING TO OPENFREEMAP</span></div>
+        <div class="map-readout"><span id="coordinates">—</span><span><b id="tile-count">00</b> TILES</span></div>
       </header>
-
       <nav class="location-picker" aria-label="Jump to a city">
         <span class="picker-label">CITY</span>
         <button class="location-chip is-active" data-location="san-francisco" type="button">SAN FRANCISCO</button>
         <button class="location-chip" data-location="lisbon" type="button">LISBON</button>
         <button class="location-chip" data-location="tokyo" type="button">TOKYO</button>
       </nav>
-
-      <aside class="stats-panel" aria-label="Pedestrian simulation statistics">
-        <div class="panel-title"><span>SIMULATION</span><span id="game-phase" class="phase-pill">WALKING</span></div>
-        <div class="stat-line"><span>People</span><strong id="game-population">240</strong></div>
-        <div class="stat-line"><span>Building footprints</span><strong id="game-buildings">0</strong></div>
-        <div class="stat-line"><span>Elapsed</span><strong id="game-time">00:00</strong></div>
+      <aside class="help-panel">
+        <strong>CAMERA</strong>
+        <span>Drag to pan · Right-drag to orbit · Scroll to zoom</span>
+        <span>WASD / arrows to move · R to reset view</span>
       </aside>
-
-      <section class="unit-dock" aria-label="Pedestrian simulation information">
-        <div class="dock-heading"><span class="dock-kicker">PEDESTRIAN SIMULATION</span><strong id="selected-unit">240 WALKERS</strong></div>
-        <p class="game-message" id="game-message">People wander through the city and avoid building footprints.</p>
-      </section>
-
-      <aside class="simulation-controls" aria-label="Simulation controls">
-        <div class="speed-row"><span>SIM SPEED</span>
-          <button class="speed-button is-active" data-speed="1" type="button">1×</button>
-          <button class="speed-button" data-speed="2" type="button">2×</button>
-          <button class="speed-button" data-speed="4" type="button">4×</button>
-          <button class="speed-button" data-speed="8" type="button">8×</button>
-          <strong id="clock-readout">00:00</strong>
-        </div>
-        <div class="control-row">
-          <button class="control-button" id="restart-walkers" type="button">Reset walkers</button>
-          <button class="control-button main-control" id="toggle-walkers" type="button">Pause</button>
-        </div>
-        <div class="camera-row">
-          <span>FIXED ISO · 52°</span>
-          <button id="rotate-view" type="button" aria-label="Rotate map 90 degrees">↻ ROTATE</button>
-          <button id="reset-view" type="button">RE-CENTER</button>
-        </div>
-      </aside>
-
       <div class="data-credit">VECTOR DATA · <a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OPENFREEMAP</a> / <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OPENSTREETMAP</a></div>
     </main>
     <script type="module" src="/src/main.ts"></script>
