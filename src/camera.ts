@@ -5,6 +5,7 @@ const MAX_MERCATOR_LATITUDE = 85.0511287798;
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
 export const WORLD_SCALE = 0.05;
 export const DEFAULT_CAMERA_DISTANCE = 200;
+const CAMERA_PITCH = 1.0;
 export const WORLD_SIZE = EARTH_CIRCUMFERENCE * WORLD_SCALE;
 
 export interface TileCoordinate { x: number; y: number; z: number }
@@ -24,8 +25,6 @@ export class CameraController extends TypedEmitter<CameraEvents> {
   private desiredDistance = DEFAULT_CAMERA_DISTANCE;
   private yaw = 0.25;
   private desiredYaw = 0.25;
-  private pitch = 0.68;
-  private desiredPitch = 0.68;
   private minTileZoom = 13;
   private maxTileZoom = 14;
   private tileZoom = 14;
@@ -57,7 +56,6 @@ export class CameraController extends TypedEmitter<CameraEvents> {
 
   reset(): void {
     this.desiredYaw = 0.25;
-    this.desiredPitch = 0.68;
     this.setDistance(DEFAULT_CAMERA_DISTANCE);
   }
 
@@ -67,9 +65,8 @@ export class CameraController extends TypedEmitter<CameraEvents> {
     this.desiredTarget.y = THREE.MathUtils.clamp(this.desiredTarget.y + deltaZ / WORLD_SIZE, 0, 1);
   }
 
-  orbit(deltaX: number, deltaY: number): void {
+  orbit(deltaX: number): void {
     this.desiredYaw -= deltaX * 0.0065;
-    this.desiredPitch = THREE.MathUtils.clamp(this.desiredPitch + deltaY * 0.0065, 0.15, Math.PI * 0.44);
   }
 
   zoom(deltaY: number): void {
@@ -138,17 +135,15 @@ export class CameraController extends TypedEmitter<CameraEvents> {
     const previousPosition = this.camera.position.clone();
     const previousDistance = this.distance;
     const previousYaw = this.yaw;
-    const previousPitch = this.pitch;
     this.target.x += (this.desiredTarget.x - this.target.x) * (1 - Math.exp(-14 * dt));
     this.target.y += (this.desiredTarget.y - this.target.y) * (1 - Math.exp(-14 * dt));
     this.yaw += (this.desiredYaw - this.yaw) * (1 - Math.exp(-16 * dt));
-    this.pitch += (this.desiredPitch - this.pitch) * (1 - Math.exp(-16 * dt));
     this.distance += (this.desiredDistance - this.distance) * (1 - Math.exp(-14 * dt));
 
-    const horizontal = Math.cos(this.pitch) * this.distance;
+    const horizontal = Math.cos(CAMERA_PITCH) * this.distance;
     this.camera.position.set(
       Math.sin(this.yaw) * horizontal,
-      Math.sin(this.pitch) * this.distance,
+      Math.sin(CAMERA_PITCH) * this.distance,
       Math.cos(this.yaw) * horizontal,
     );
     this.camera.lookAt(0, 0, 0);
@@ -158,7 +153,7 @@ export class CameraController extends TypedEmitter<CameraEvents> {
     const centerChanged = this.target.x !== previousCenter.x || this.target.y !== previousCenter.y;
     const positionChanged = this.camera.position.distanceToSquared(previousPosition) > 1e-12;
     const zoomChanged = this.distance !== previousDistance;
-    const orientationChanged = this.yaw !== previousYaw || this.pitch !== previousPitch;
+    const orientationChanged = this.yaw !== previousYaw;
     const tileZoomChanged = this.tileZoom !== previousTileZoom;
     if (centerChanged || positionChanged || zoomChanged || orientationChanged || tileZoomChanged) {
       this.emit('update:xyz', this.worldToTile(this.tileZoom));

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { CameraController, TileCoordinate } from './camera.ts';
-import type { DecodedTileData, LoadedTile, TileView } from './tiles.ts';
+import type { DecodedTileData, LoadedTile } from './tiles.ts';
 
 interface RenderedTile extends TileCoordinate {
   key: string;
@@ -17,9 +17,8 @@ const WATER_COLOR = '#5791ad';
 const STREET_COLOR = '#777b78';
 const PATH_COLOR = '#c5b58f';
 const BRIDGE_COLOR = '#66696b';
-const TILE_CACHE_MAX = 169;
 
-/** Three.js renderer that reacts to camera and tile-loader events. */
+/** Three.js renderer that synchronizes its tile groups with the current viewport selection. */
 export class World {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
@@ -38,8 +37,6 @@ export class World {
   private readonly hoverPointer = new THREE.Vector2();
   private readonly hoverColor = new THREE.Color('#ffd54f');
   private cameraController: CameraController | null = null;
-  private desiredKeys = new Set<string>();
-  private sourceZoom = 14;
   private hoveredBuilding: { tileKey: string; index: number; originalColors: Float32Array } | null = null;
 
   constructor(root: HTMLElement) {
@@ -71,50 +68,55 @@ export class World {
     this.updateTilePositions();
   }
 
-  setTileView(view: TileView): void {
-    this.sourceZoom = view.zoom;
-    this.desiredKeys = new Set(view.desiredKeys);
-    this.updateTileVisibility();
-  }
-
-  addTile(tile: LoadedTile): void {
-    const camera = this.cameraController;
-    if (!camera) return;
-    const group = this.makeTileGroup(tile.data, tile.z);
-    group.position.copy(camera.tilePosition(tile));
-    this.tileRoot.add(group);
-    const buildingMesh = group.userData.buildingMesh as THREE.Mesh | undefined;
-    if (buildingMesh) buildingMesh.userData.tileKey = tile.key;
-    this.tileGroups.set(tile.key, {
-      ...tile,
-      group,
-      buildingMesh: buildingMesh ?? null,
-      buildingVertexRanges: tile.data.buildings.vertexRanges,
-      buildingFaceRanges: tile.data.buildings.faceRanges,
-    });
-    this.updateTileVisibility();
-  }
-
-  removeTile(key: string): void {
-    const tile = this.tileGroups.get(key);
-    if (!tile) return;
-    if (this.hoveredBuilding?.tileKey === key) this.clearBuildingHover();
-    this.tileRoot.remove(tile.group);
-    this.disposeTile(tile.group);
-    this.tileGroups.delete(key);
-    this.updateTileVisibility();
-  }
-
   resize(width: number, height: number): void {
     this.cameraController?.resize(width, height);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.setSize(width, height);
   }
 
-  render(): void {
-    if (this.scene.fog instanceof THREE.Fog && this.cameraController) {
-      this.scene.fog.near = this.cameraController.cameraDistance * 5;
-      this.scene.fog.far = this.cameraController.cameraDistance * 24;
+  render(visibleTiles: readonly LoadedTile[]): void {
+    const camera = this.cameraController;
+    if (camera) {
+      const visibleKeys = new Set(visibleTiles.map((tile) => tile.key));
+      const activeZoom = camera.tileZoomLevel;
+      const hasActiveZoomTiles = visibleTiles.some((tile) => tile.z === activeZoom);
+      const hasFallbackTiles = visibleTiles.some((tile) => tile.z !== activeZoom);
+
+      for (const tile of visibleTiles) {
+        let rendered = this.tileGroups.get(tile.key);
+        if (!rendered) {
+          const group = this.makeTileGroup(tile.data, tile.z);
+          const buildingMesh = group.userData.buildingMesh as THREE.Mesh | undefined;
+          if (buildingMesh) buildingMesh.userData.tileKey = tile.key;
+          rendered = {
+            ...tile,
+            group,
+            buildingMesh: buildingMesh ?? null,
+            buildingVertexRanges: tile.data.buildings.vertexRanges,
+            buildingFaceRanges: tile.data.buildings.faceRanges,
+          };
+          this.tileGroups.set(tile.key, rendered);
+          this.tileRoot.add(group);
+        }
+        rendered.group.position.copy(camera.tilePosition(tile));
+        rendered.group.visible = true;
+        if (rendered.buildingMesh) rendered.buildingMesh.visible = tile.z === activeZoom || !hasActiveZoomTiles;
+        const ground = rendered.group.userData.ground as THREE.Mesh | undefined;
+        if (ground) ground.position.y = tile.z === activeZoom && hasFallbackTiles ? -0.018 : -0.02;
+      }
+
+      for (const [key, tile] of this.tileGroups) {
+        if (visibleKeys.has(key)) continue;
+        if (this.hoveredBuilding?.tileKey === key) this.clearBuildingHover();
+        this.tileRoot.remove(tile.group);
+        this.disposeTile(tile.group);
+        this.tileGroups.delete(key);
+      }
+    }
+
+    if (this.scene.fog instanceof THREE.Fog && camera) {
+      this.scene.fog.near = camera.cameraDistance * 5;
+      this.scene.fog.far = camera.cameraDistance * 24;
     }
     this.renderer.render(this.scene, this.camera);
   }
@@ -123,23 +125,6 @@ export class World {
     const camera = this.cameraController;
     if (!camera) return;
     for (const tile of this.tileGroups.values()) tile.group.position.copy(camera.tilePosition(tile));
-  }
-
-  private updateTileVisibility(): void {
-    let loadedCount = 0;
-    for (const key of this.desiredKeys) if (this.tileGroups.has(key)) loadedCount += 1;
-    const complete = this.desiredKeys.size > 0 && loadedCount === this.desiredKeys.size;
-    const hasNewZoomTile = loadedCount > 0;
-    const hasFallbackZoom = [...this.tileGroups.values()].some((tile) => tile.z !== this.sourceZoom);
-
-    for (const [key, tile] of this.tileGroups) {
-      const desired = tile.z === this.sourceZoom && this.desiredKeys.has(key);
-      tile.group.visible = desired || !complete;
-      const buildings = tile.buildingMesh;
-      if (buildings) buildings.visible = tile.z === this.sourceZoom || !hasNewZoomTile;
-      const ground = tile.group.userData.ground as THREE.Mesh | undefined;
-      if (ground) ground.position.y = desired && hasFallbackZoom && !complete ? -0.018 : -0.02;
-    }
   }
 
   private makeFloorTexture(data: DecodedTileData, span: number): THREE.CanvasTexture {

@@ -2,7 +2,7 @@ import { Timer } from 'three';
 import { CameraController, DEFAULT_CAMERA_DISTANCE } from './camera.ts';
 import { CameraInput } from './inputs.ts';
 import { Simulation } from './simulation.ts';
-import { TileLoader } from './tiles.ts';
+import { Tiles } from './tiles.ts';
 import { World } from './world.ts';
 
 const cities = {
@@ -18,7 +18,7 @@ export class Game {
   private world!: World;
   private camera!: CameraController;
   private inputs!: CameraInput;
-  private loader!: TileLoader;
+  private tiles!: Tiles;
   private simulation!: Simulation;
   private readonly timer = new Timer();
   private initialized = false;
@@ -34,7 +34,7 @@ export class Game {
   async init(): Promise<void> {
     if (this.initialized) return;
 
-    this.loader = new TileLoader();
+    this.tiles = new Tiles();
     this.world = new World(this.root);
     this.camera = new CameraController(this.world.camera);
     this.inputs = new CameraInput(this.world.camera, this.root);
@@ -44,19 +44,12 @@ export class Game {
     this.inputs.on('input:reset', () => this.camera.reset());
     this.inputs.on('input:zoom', (z) => this.camera.zoom(z));
     this.inputs.on('input:pan', ({ x, z }) => this.camera.pan(x, z));
-    this.inputs.on('input:orbit', (x, y) => this.camera.orbit(x, y));
+    this.inputs.on('input:orbit', (x) => this.camera.orbit(x));
     this.inputs.on('input:move', (r, f, dt) => this.camera.move(r, f, dt));
 
     this.camera.on('update', (c) => this.world.updateCamera(c));
-    this.camera.on('update:xyz', ({ x, y, z }) => this.loader.load(x, y, z));
+    this.camera.on('update:xyz', ({ x, y, z }) => this.tiles.load(x, y, z));
     this.camera.on('update:lnglat', (coordinates) => this.updateCoordinateReadout(coordinates));
-
-    this.loader.on('tile:loaded', (tile) => this.world.addTile(tile));
-    this.loader.on('tile:removed', (key) => this.world.removeTile(key));
-    this.loader.on('tile:loaded', (tile) => this.simulation.addTile(tile));
-    this.loader.on('tile:removed', (key) => this.simulation.removeTile(key));
-
-    this.loader.on('tiles:view', (view) => this.world.setTileView(view));
 
     document.querySelectorAll<HTMLButtonElement>('.location-chip').forEach((button) => {
       button.addEventListener('click', () => {
@@ -68,9 +61,9 @@ export class Game {
 
     this.setCity('san-francisco');
     const initialTile = this.camera.worldToTile(this.camera.tileZoomLevel);
-    this.loader.load(initialTile.x, initialTile.y, initialTile.z);
+    this.tiles.load(initialTile.x, initialTile.y, initialTile.z);
 
-    const maxZoom = await this.loader.initialize();
+    const maxZoom = await this.tiles.initialize();
     this.camera.setTileZoomRange(Math.min(13, maxZoom), maxZoom);
     this.initialized = true;
   }
@@ -85,8 +78,11 @@ export class Game {
       const dt = Math.min(this.timer.getDelta(), 0.05);
       this.inputs.update(dt);
       this.camera.update(dt);
+      const visibleTiles = this.tiles.getRenderableTiles(this.camera);
+      const activeZoomTiles = visibleTiles.filter((tile) => tile.z === this.camera.tileZoomLevel);
+      this.simulation.setTiles(activeZoomTiles.length ? activeZoomTiles : visibleTiles);
       this.simulation.update(dt);
-      this.world.render();
+      this.world.render(visibleTiles);
     });
   }
 

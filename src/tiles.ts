@@ -1,7 +1,7 @@
 import earcut, { flatten as flattenRings } from 'earcut';
 import { LRUCache } from 'lru-cache';
-import { TypedEmitter } from 'tiny-typed-emitter';
-import { WORLD_SIZE } from './camera.ts';
+import * as THREE from 'three';
+import { WORLD_SIZE, type CameraController } from './camera.ts';
 import simplify from 'simplify-js';
 import { VectorTile } from '@mapbox/vector-tile';
 import type { VectorTileFeature, VectorTileLayer } from '@mapbox/vector-tile';
@@ -25,13 +25,6 @@ export interface DecodedTileData {
   water: FloorGeometryData;
 }
 export interface LoadedTile extends TileCoordinate { key: string; data: DecodedTileData }
-export interface TileView { zoom: number; desiredKeys: string[] }
-export interface CameraWorldPosition { x: number; y: number; z: number }
-export interface TileLoaderEvents {
-  'tile:loaded': (tile: LoadedTile) => void;
-  'tile:removed': (key: string) => void;
-  'tiles:view': (view: TileView) => void;
-}
 
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
 const WORLD_SCALE = 0.05;
@@ -392,16 +385,19 @@ export class TileDecoder {
   }
 }
 
-const TILE_STREAM_CONFIG = { maxConcurrentDownloads: 6, maxCacheSize: 169, minBuildingZoom: 13, maxBuildingZoom: 14, tileBufferRadius: 3 };
+const TILE_STREAM_CONFIG = { maxConcurrentDownloads: 6, maxCacheSize: 1024, minBuildingZoom: 13, maxBuildingZoom: 14, tileBufferRadius: 3 };
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 
-/** Loads camera-visible vector tiles and emits typed lifecycle events. */
-export class TileLoader extends TypedEmitter<TileLoaderEvents> {
+/** Streams decoded tiles into an LRU cache and selects cached tiles for the camera viewport. */
+export class Tiles {
   private readonly decoder = new TileDecoder();
   private readonly cache: LRUCache<string, LoadedTile>;
   private readonly inflight = new Set<string>();
   private readonly queuedKeys = new Set<string>();
   private readonly queue: TileCoordinate[] = [];
+  private readonly viewportRaycaster = new THREE.Raycaster();
+  private readonly viewportNdc = new THREE.Vector2();
+  private readonly viewportPoint = new THREE.Vector3();
   private activeDownloads = 0;
   private tileTemplate = '';
   private sourceZoom = TILE_STREAM_CONFIG.maxBuildingZoom;
@@ -412,17 +408,57 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
   private centerTile: TileCoordinate = { x: 8192, y: 8192, z: 14 };
 
   constructor() {
-    super();
-    this.cache = new LRUCache<string, LoadedTile>({
-      max: TILE_STREAM_CONFIG.maxCacheSize,
-      dispose: (tile) => this.emit('tile:removed', tile.key),
-    });
+    this.cache = new LRUCache<string, LoadedTile>({ max: TILE_STREAM_CONFIG.maxCacheSize });
   }
 
-  /** Load around the supplied XYZ tile center, clamping zoom to the source range. */
+  /** Load a fixed tile buffer around the supplied XYZ center, clamping zoom to the source range. */
   load(x: number, y: number, z: number): void {
     this.setCenterTile(x, y, z);
     this.updateWantedTiles();
+  }
+
+  /** Return cached tiles whose geographic bounds intersect the camera's ground viewport. */
+  getRenderableTiles(camera: CameraController): LoadedTile[] {
+    const bounds = this.getViewportBounds(camera);
+    const visible: LoadedTile[] = [];
+    for (const [key, tile] of [...this.cache.entries()]) {
+      const count = 2 ** tile.z;
+      const minX = tile.x / count;
+      const maxX = (tile.x + 1) / count;
+      const minY = tile.y / count;
+      const maxY = (tile.y + 1) / count;
+      if (maxX < bounds.minX || minX > bounds.maxX || maxY < bounds.minY || minY > bounds.maxY) continue;
+      const recent = this.cache.get(key);
+      if (recent) visible.push(recent);
+    }
+    return visible;
+  }
+
+  private getViewportBounds(camera: CameraController): { minX: number; minY: number; maxX: number; maxY: number } {
+    camera.camera.updateMatrixWorld(true);
+    const center = camera.renderedWorldCenter;
+    const maxDistance = camera.tileSpan(camera.tileZoomLevel) * (TILE_STREAM_CONFIG.tileBufferRadius + 1);
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const [x, y] of [[-1, -1], [-1, 1], [1, -1], [1, 1]] as const) {
+      this.viewportNdc.set(x, y);
+      this.viewportRaycaster.setFromCamera(this.viewportNdc, camera.camera);
+      const ray = this.viewportRaycaster.ray;
+      const distanceToGround = Math.abs(ray.direction.y) > 1e-6 ? -ray.origin.y / ray.direction.y : Infinity;
+      const distance = Number.isFinite(distanceToGround) && distanceToGround > 0
+        ? Math.min(distanceToGround, maxDistance)
+        : maxDistance;
+      this.viewportPoint.copy(ray.origin).addScaledVector(ray.direction, distance);
+      const worldX = center.x + this.viewportPoint.x / WORLD_SIZE;
+      const worldY = center.y + this.viewportPoint.z / WORLD_SIZE;
+      minX = Math.min(minX, worldX);
+      minY = Math.min(minY, worldY);
+      maxX = Math.max(maxX, worldX);
+      maxY = Math.max(maxY, worldY);
+    }
+    return { minX, minY, maxX, maxY };
   }
 
   async initialize(): Promise<number> {
@@ -466,19 +502,20 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
       }
     }
     this.desiredKeys = new Set(wanted.keys());
-    this.emit('tiles:view', { zoom: this.sourceZoom, desiredKeys: [...this.desiredKeys] });
     for (const key of [...this.queuedKeys]) {
       if (!this.desiredKeys.has(key)) this.queuedKeys.delete(key);
     }
     for (let index = this.queue.length - 1; index >= 0; index -= 1) {
       if (!this.queuedKeys.has(this.tileKey(this.queue[index]))) this.queue.splice(index, 1);
     }
-    for (const [key, tile] of wanted) {
+    const nearestFirst = [...wanted.values()].sort((a, b) =>
+      Math.hypot(a.x - center.x, a.y - center.y) - Math.hypot(b.x - center.x, b.y - center.y));
+    for (const tile of nearestFirst) {
+      const key = this.tileKey(tile);
       if (this.cache.get(key) || this.inflight.has(key) || this.queuedKeys.has(key)) continue;
       this.queue.push(tile);
       this.queuedKeys.add(key);
     }
-    this.evictTiles(center);
     this.pumpQueue();
   }
 
@@ -516,8 +553,6 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
     const loaded: LoadedTile = { ...tile, key, data: this.decoder.decode(bytes, tile) };
     if (!this.desiredKeys.has(key)) return;
     this.cache.set(key, loaded);
-    this.emit('tile:loaded', loaded);
-    this.evictTiles(this.centerTile);
   }
 
   private setCenterTile(x: number, y: number, requestedZoom: number): void {
@@ -533,23 +568,6 @@ export class TileLoader extends TypedEmitter<TileLoaderEvents> {
       z: zoom,
     };
     this.lastStreamKey = '';
-  }
-
-  private tileSpan(zoom: number): number { return WORLD_SIZE / (2 ** zoom); }
-
-  private evictTiles(center: TileCoordinate): void {
-    const keepRadius = TILE_STREAM_CONFIG.tileBufferRadius + 1;
-    const complete = this.desiredKeys.size > 0 && [...this.desiredKeys].every((key) => this.cache.has(key));
-    for (const [key, tile] of [...this.cache.entries()]) {
-      if (complete) {
-        if (!this.desiredKeys.has(key)) this.cache.delete(key);
-        continue;
-      }
-      const scale = 2 ** (this.sourceZoom - tile.z);
-      const tileX = (tile.x + 0.5) * scale;
-      const tileY = (tile.y + 0.5) * scale;
-      if (Math.abs(tileX - (center.x + 0.5)) > keepRadius + 1 || Math.abs(tileY - (center.y + 0.5)) > keepRadius + 1) this.cache.delete(key);
-    }
   }
 
 }

@@ -3,7 +3,7 @@ import { TypedEmitter } from 'tiny-typed-emitter';
 
 export interface CameraInputEvents {
   'input:pan': (delta: { x: number; z: number }) => void;
-  'input:orbit': (deltaX: number, deltaY: number) => void;
+  'input:orbit': (deltaX: number) => void;
   'input:zoom': (wheelDelta: number) => void;
   'input:zoomStep': (direction: number) => void;
   'input:move': (right: number, forward: number, dt: number) => void;
@@ -82,7 +82,7 @@ export class CameraInput extends TypedEmitter<CameraInputEvents> {
       this.drag.x = event.clientX;
       this.drag.y = event.clientY;
       if (this.drag.mode === 'orbit') {
-        this.emit('input:orbit', deltaX, deltaY);
+        this.emit('input:orbit', deltaX);
         return;
       }
       const point = this.screenToGround(event.clientX, event.clientY);

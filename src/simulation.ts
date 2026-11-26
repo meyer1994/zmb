@@ -94,6 +94,16 @@ export class Simulation {
     this.updateInstances();
   }
 
+  setTiles(tiles: readonly LoadedTile[]): void {
+    const visibleKeys = new Set(tiles.map((tile) => tile.key));
+    for (const tile of tiles) {
+      if (!this.obstaclesByTile.has(tile.key)) this.addTile(tile);
+    }
+    for (const key of [...this.obstaclesByTile.keys()]) {
+      if (!visibleKeys.has(key)) this.removeTile(key);
+    }
+  }
+
   addTile(tile: LoadedTile): void {
     this.removeTile(tile.key);
     const count = 2 ** tile.z;
