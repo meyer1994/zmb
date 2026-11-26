@@ -13,7 +13,12 @@ const cities = {
 };
 type CityKey = keyof typeof cities;
 interface TileDescriptor extends TileCoordinate { key: string }
-interface TileRecord extends TileCoordinate { group: THREE.Group }
+interface TileRecord extends TileCoordinate {
+  group: THREE.Group;
+  buildingMesh: THREE.Mesh | null;
+  buildingVertexRanges: Uint32Array;
+  buildingFaceRanges: Uint32Array;
+}
 
 const worldElement = document.querySelector<HTMLElement>('#world')!;
 const statusElement = document.querySelector<HTMLElement>('#world-status')!;
@@ -41,14 +46,26 @@ scene.add(sunlight);
 
 const floorBaseColor = '#aeb99a';
 const grassColor = '#668c52';
+const parkColor = '#87a968';
 const waterColor = '#5791ad';
+const bridgeColor = '#66696b';
+const streetColor = '#777b78';
+const pathColor = '#c5b58f';
 const buildingMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.92, vertexColors: true, flatShading: true });
 const tileRoot = new THREE.Group();
 scene.add(tileRoot);
+const hoverRaycaster = new THREE.Raycaster();
+const hoverPointer = new THREE.Vector2();
+const hoverColor = new THREE.Color('#ffd54f');
+let hoveredBuilding: { tileKey: string; index: number; originalColors: Float32Array } | null = null;
 
 const tileCache = new LRUCache<string, TileRecord>({
   max: TILE_STREAM_CONFIG.maxCacheSize,
   dispose: (tile) => {
+    if (hoveredBuilding?.tileKey === tileKey(tile)) {
+      hoveredBuilding = null;
+      renderer.domElement.classList.remove('is-building-hovered');
+    }
     tileRoot.remove(tile.group);
     disposeTile(tile.group);
   },
@@ -147,7 +164,11 @@ function makeFloorTexture(decoded: DecodedTileData, span: number): THREE.CanvasT
   context.fillStyle = floorBaseColor;
   context.fillRect(0, 0, resolution, resolution);
   paintFloorPolygons(context, decoded.grass, span, resolution, grassColor);
+  paintFloorPolygons(context, decoded.parks, span, resolution, parkColor);
   paintFloorPolygons(context, decoded.water, span, resolution, waterColor);
+  paintFloorPolygons(context, decoded.streets, span, resolution, streetColor);
+  paintFloorPolygons(context, decoded.paths, span, resolution, pathColor);
+  paintFloorPolygons(context, decoded.bridges, span, resolution, bridgeColor);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
@@ -176,8 +197,10 @@ function makeTileGroup(decoded: DecodedTileData, zoom: number): THREE.Group {
     geometry.computeBoundingSphere();
     const buildings = new THREE.Mesh(geometry, buildingMaterial);
     group.userData.buildings = buildings;
+    group.userData.buildingMesh = buildings;
     group.add(buildings);
   }
+
   return group;
 }
 
@@ -194,6 +217,87 @@ function disposeTile(group: THREE.Group): void {
       }
     }
   });
+}
+
+function findBuildingIndex(faceRanges: Uint32Array, faceIndex: number): number {
+  let low = 0;
+  let high = faceRanges.length / 2 - 1;
+  while (low <= high) {
+    const middle = (low + high) >>> 1;
+    const start = faceRanges[middle * 2];
+    const end = faceRanges[middle * 2 + 1];
+    if (faceIndex < start) high = middle - 1;
+    else if (faceIndex >= end) low = middle + 1;
+    else return middle;
+  }
+  return -1;
+}
+
+function clearBuildingHover(): void {
+  if (!hoveredBuilding) return;
+  const tile = tileCache.get(hoveredBuilding.tileKey);
+  const mesh = tile?.buildingMesh;
+  if (tile && mesh) {
+    const start = tile.buildingVertexRanges[hoveredBuilding.index * 2];
+    const end = tile.buildingVertexRanges[hoveredBuilding.index * 2 + 1];
+    const colors = mesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+    for (let vertex = start; vertex < end; vertex += 1) {
+      const offset = (vertex - start) * 3;
+      colors.setXYZ(vertex, hoveredBuilding.originalColors[offset], hoveredBuilding.originalColors[offset + 1], hoveredBuilding.originalColors[offset + 2]);
+    }
+    colors.needsUpdate = true;
+  }
+  hoveredBuilding = null;
+  renderer.domElement.classList.remove('is-building-hovered');
+}
+
+function setBuildingHover(tileKeyValue: string, buildingIndex: number): void {
+  if (hoveredBuilding?.tileKey === tileKeyValue && hoveredBuilding.index === buildingIndex) return;
+  clearBuildingHover();
+  const tile = tileCache.get(tileKeyValue);
+  const mesh = tile?.buildingMesh;
+  if (!tile || !mesh) return;
+  const start = tile.buildingVertexRanges[buildingIndex * 2];
+  const end = tile.buildingVertexRanges[buildingIndex * 2 + 1];
+  if (end <= start) return;
+  const colors = mesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+  const originalColors = new Float32Array((end - start) * 3);
+  for (let vertex = start; vertex < end; vertex += 1) {
+    const offset = (vertex - start) * 3;
+    originalColors[offset] = colors.getX(vertex);
+    originalColors[offset + 1] = colors.getY(vertex);
+    originalColors[offset + 2] = colors.getZ(vertex);
+    colors.setXYZ(vertex, hoverColor.r, hoverColor.g, hoverColor.b);
+  }
+  colors.needsUpdate = true;
+  hoveredBuilding = { tileKey: tileKeyValue, index: buildingIndex, originalColors };
+  renderer.domElement.classList.add('is-building-hovered');
+}
+
+function updateBuildingHover(event: PointerEvent): void {
+  if (event.buttons) return;
+  const rect = renderer.domElement.getBoundingClientRect();
+  hoverPointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+  camera.updateMatrixWorld(true);
+  scene.updateMatrixWorld(true);
+  hoverRaycaster.setFromCamera(hoverPointer, camera);
+  const meshes = [...tileCache.values()]
+    .filter((tile) => tile.group.visible && tile.buildingMesh?.visible)
+    .map((tile) => tile.buildingMesh!);
+  const hit = hoverRaycaster.intersectObjects(meshes, false)[0];
+  if (!hit || hit.faceIndex === undefined) {
+    clearBuildingHover();
+    return;
+  }
+  const key = hit.object.userData.tileKey as string | undefined;
+  const tile = key ? tileCache.get(key) : undefined;
+  if (!key || !tile) {
+    clearBuildingHover();
+    return;
+  }
+  const buildingIndex = findBuildingIndex(tile.buildingFaceRanges, hit.faceIndex);
+  if (buildingIndex < 0) clearBuildingHover();
+  else setBuildingHover(key, buildingIndex);
 }
 
 function removeTile(key: string): void {
@@ -274,7 +378,15 @@ async function loadTile(tile: TileDescriptor): Promise<void> {
   const group = makeTileGroup(decoded, tile.z);
   group.position.copy(cameraController.tilePosition(tile));
   tileRoot.add(group);
-  tileCache.set(tile.key, { ...tile, group });
+  const buildingMesh = group.userData.buildingMesh as THREE.Mesh | undefined;
+  if (buildingMesh) buildingMesh.userData.tileKey = tile.key;
+  tileCache.set(tile.key, {
+    ...tile,
+    group,
+    buildingMesh: buildingMesh ?? null,
+    buildingVertexRanges: decoded.buildings.vertexRanges,
+    buildingFaceRanges: decoded.buildings.faceRanges,
+  });
   updateTileVisibility();
   evictTiles();
   setStatus();
@@ -298,6 +410,10 @@ function setCity(key: CityKey): void {
 cityButtons.forEach((button) => button.addEventListener('click', () => {
   if (button.dataset.location && button.dataset.location in cities) setCity(button.dataset.location as CityKey);
 }));
+
+renderer.domElement.addEventListener('pointermove', updateBuildingHover);
+renderer.domElement.addEventListener('pointerleave', clearBuildingHover);
+renderer.domElement.addEventListener('pointerdown', clearBuildingHover);
 
 cameraController.on('change', () => {
   updateReadout();

@@ -5,10 +5,18 @@ import { PbfReader } from 'pbf';
 
 export interface TileCoordinate { x: number; y: number; z: number }
 export interface FloorGeometryData { polygons: Float32Array[][] }
-export interface BuildingGeometryData { positions: Float32Array; colors: Float32Array; indices: Uint32Array }
+export interface MeshGeometryData { positions: Float32Array; colors: Float32Array; indices: Uint32Array }
+export interface BuildingGeometryData extends MeshGeometryData {
+  vertexRanges: Uint32Array;
+  faceRanges: Uint32Array;
+}
 export interface DecodedTileData {
   buildings: BuildingGeometryData;
+  bridges: FloorGeometryData;
+  streets: FloorGeometryData;
+  paths: FloorGeometryData;
   grass: FloorGeometryData;
+  parks: FloorGeometryData;
   water: FloorGeometryData;
 }
 
@@ -17,6 +25,7 @@ const WORLD_SCALE = 0.05;
 const BUILDING_HEIGHT_EXAGGERATION = 3;
 const FALLBACK_EXTENT = 4096;
 const GRASS_LANDUSE_CLASSES = new Set(['pitch', 'playground']);
+const PARK_BOUNDARY_CLASSES = new Set(['conservation', 'sustainable', 'national_park', 'nature_reserve', 'protected_area']);
 
 interface TilePoint { x: number; y: number }
 interface PolygonRings { outer: TilePoint[]; holes: TilePoint[][] }
@@ -118,8 +127,11 @@ function appendExtrudedPolygon(
   base: number,
   height: number,
   color: [number, number, number],
+  onPolygon: (vertexStart: number, vertexEnd: number, faceStart: number, faceEnd: number) => void,
 ): void {
   for (const polygon of splitPolygonRings(rings)) {
+    const polygonVertexStart = accumulator.positions.length / 3;
+    const polygonFaceStart = accumulator.indices.length / 3;
     const polygonRings = [polygon.outer, ...polygon.holes].map(withoutClosingPoint).filter((ring) => ring.length >= 3);
     if (!polygonRings.length) continue;
     const coordinates = polygonRings.map((ring) => ring.map((point) => [
@@ -176,10 +188,61 @@ function appendExtrudedPolygon(
         appendIndexedFace(accumulator, bottomA, topB, bottomB, normal);
       }
     }
+    onPolygon(polygonVertexStart, accumulator.positions.length / 3, polygonFaceStart, accumulator.indices.length / 3);
   }
 }
 
-/** Fetches vector tiles and builds true extruded building footprints plus flat water/grass polygons. */
+function lineToRibbon(line: TilePoint[], halfWidth: number): TilePoint[] {
+  const points = line.filter((point, index) => index === 0 || point.x !== line[index - 1].x || point.y !== line[index - 1].y);
+  if (points.length < 2) return [];
+  const left: TilePoint[] = [];
+  const right: TilePoint[] = [];
+  for (let i = 0; i < points.length; i += 1) {
+    const previous = points[Math.max(0, i - 1)];
+    const current = points[i];
+    const next = points[Math.min(points.length - 1, i + 1)];
+    const prevLength = Math.hypot(current.x - previous.x, current.y - previous.y) || 1;
+    const nextLength = Math.hypot(next.x - current.x, next.y - current.y) || 1;
+    const prevNormal = { x: -(current.y - previous.y) / prevLength, y: (current.x - previous.x) / prevLength };
+    const nextNormal = { x: -(next.y - current.y) / nextLength, y: (next.x - current.x) / nextLength };
+    let mx = prevNormal.x + nextNormal.x;
+    let my = prevNormal.y + nextNormal.y;
+    const miterLength = Math.hypot(mx, my) || 1;
+    mx /= miterLength;
+    my /= miterLength;
+    const denominator = Math.max(0.25, Math.abs(mx * nextNormal.x + my * nextNormal.y));
+    const miter = Math.min(halfWidth * 3, halfWidth / denominator);
+    left.push({ x: current.x + mx * miter, y: current.y + my * miter });
+    right.push({ x: current.x - mx * miter, y: current.y - my * miter });
+  }
+  return [...left, ...right.reverse()];
+}
+
+function roadSurface(properties: VectorTileFeature['properties']): 'street' | 'path' | null {
+  const category = String(properties.class ?? '');
+  const subclass = String(properties.subclass ?? '');
+  if (category === 'path' || category === 'pier' || ['footway', 'pedestrian', 'steps', 'cycleway', 'platform', 'corridor'].includes(subclass)) return 'path';
+  if (['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'residential', 'service', 'busway'].includes(category)) return 'street';
+  return null;
+}
+
+function transportationWidthMeters(properties: VectorTileFeature['properties'], surface: 'street' | 'path'): number {
+  const category = String(properties.class ?? '');
+  const subclass = String(properties.subclass ?? '');
+  if (surface === 'path') {
+    if (subclass === 'steps') return 2.5;
+    if (subclass === 'platform' || category === 'pier') return 4.5;
+    return 3;
+  }
+  if (category === 'motorway') return 14;
+  if (category === 'trunk' || category === 'primary') return 11;
+  if (category === 'secondary' || category === 'tertiary') return 9;
+  if (category === 'busway') return 8;
+  if (category === 'service') return 4.5;
+  return 6;
+}
+
+/** Fetches vector tiles and builds extruded buildings plus floor-color polygons. */
 export class TilePipeline {
   private template = '';
 
@@ -207,6 +270,9 @@ export class TilePipeline {
     const buildingsLayer = vectorTile.layers.building;
     const buildingExtent = buildingsLayer?.extent || FALLBACK_EXTENT;
     const buildings: BuildingAccumulator = { positions: [], colors: [], indices: [] };
+    const bridges: FloorAccumulator = { polygons: [] };
+    const buildingVertexRanges: number[] = [];
+    const buildingFaceRanges: number[] = [];
 
     if (buildingsLayer) {
       for (let i = 0; i < buildingsLayer.length; i += 1) {
@@ -226,23 +292,65 @@ export class TilePipeline {
         const base = Math.max(0, Math.min(300, baseMeters) * metersToWorldScale * BUILDING_HEIGHT_EXAGGERATION);
         const heightTint = Math.min(1, height / 15);
         const color: [number, number, number] = [0.83 - heightTint * 0.18, 0.76 - heightTint * 0.15, 0.66 - heightTint * 0.12];
-        appendExtrudedPolygon(buildings, rings, buildingExtent, tileSpan, base, height, color);
+        appendExtrudedPolygon(buildings, rings, buildingExtent, tileSpan, base, height, color, (vertexStart, vertexEnd, faceStart, faceEnd) => {
+          buildingVertexRanges.push(vertexStart, vertexEnd);
+          buildingFaceRanges.push(faceStart, faceEnd);
+        });
+      }
+    }
+
+    const streets: FloorAccumulator = { polygons: [] };
+    const paths: FloorAccumulator = { polygons: [] };
+    const transportation = vectorTile.layers.transportation;
+    if (transportation) {
+      const extent = transportation.extent || FALLBACK_EXTENT;
+      for (let i = 0; i < transportation.length; i += 1) {
+        const feature = transportation.feature(i);
+        const properties = feature.properties ?? {};
+        if (feature.type !== 2 && feature.type !== 3) continue;
+        const isBridge = properties.brunnel === 'bridge' || properties.class === 'bridge' || properties.subclass === 'bridge';
+        const isTunnel = properties.brunnel === 'tunnel';
+        if (isTunnel) continue;
+        const surface = roadSurface(properties);
+        if (!isBridge && !surface) continue;
+        const target = isBridge ? bridges : surface === 'path' ? paths : streets;
+        if (feature.type === 3) {
+          addPolygon(target, feature.loadGeometry(), extent, tileSpan);
+          continue;
+        }
+        const widthClass = surface ?? 'street';
+        const halfWidth = (transportationWidthMeters(properties, widthClass) * tileCount * extent)
+          / (2 * EARTH_CIRCUMFERENCE * Math.cos(latitude));
+        for (const line of feature.loadGeometry()) {
+          const footprint = lineToRibbon(line, halfWidth);
+          if (footprint.length >= 3) addPolygon(target, [footprint], extent, tileSpan);
+        }
       }
     }
 
     const grass: FloorAccumulator = { polygons: [] };
+    const parks: FloorAccumulator = { polygons: [] };
     const water: FloorAccumulator = { polygons: [] };
     addPolygonLayer(vectorTile.layers.water, water, FALLBACK_EXTENT, tileSpan);
-    addPolygonLayer(vectorTile.layers.landcover, grass, FALLBACK_EXTENT, tileSpan, (feature) => feature.properties.class === 'grass');
+    addPolygonLayer(vectorTile.layers.landcover, grass, FALLBACK_EXTENT, tileSpan, (feature) => feature.properties.class === 'grass' && feature.properties.subclass !== 'park');
+    addPolygonLayer(vectorTile.layers.landcover, parks, FALLBACK_EXTENT, tileSpan, (feature) => feature.properties.class === 'grass' && feature.properties.subclass === 'park');
     addPolygonLayer(vectorTile.layers.landuse, grass, FALLBACK_EXTENT, tileSpan, (feature) => GRASS_LANDUSE_CLASSES.has(String(feature.properties.class)));
+    addPolygonLayer(vectorTile.layers.landuse, parks, FALLBACK_EXTENT, tileSpan, (feature) => feature.properties.class === 'park');
+    addPolygonLayer(vectorTile.layers.park, parks, FALLBACK_EXTENT, tileSpan, (feature) => PARK_BOUNDARY_CLASSES.has(String(feature.properties.class)));
 
     return {
       buildings: {
         positions: new Float32Array(buildings.positions),
         colors: new Float32Array(buildings.colors),
         indices: new Uint32Array(buildings.indices),
+        vertexRanges: new Uint32Array(buildingVertexRanges),
+        faceRanges: new Uint32Array(buildingFaceRanges),
       },
+      bridges: floorData(bridges),
+      streets: floorData(streets),
+      paths: floorData(paths),
       grass: floorData(grass),
+      parks: floorData(parks),
       water: floorData(water),
     };
   }

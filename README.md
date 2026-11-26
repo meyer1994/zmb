@@ -18,6 +18,7 @@ pnpm preview
 
 - Drag to pan; right-drag, middle-drag, or Shift + left-drag to orbit.
 - Scroll to zoom.
+- Hover a building to highlight it.
 - Use WASD or arrow keys to move the camera target.
 - Press `+` / `-` to zoom and `R` to reset the camera orientation and distance.
 - Use the city buttons to jump to San Francisco, Lisbon, or Tokyo.
@@ -25,7 +26,7 @@ pnpm preview
 ## Notes
 
 - Vector tile metadata and building geometry come from [OpenFreeMap](https://openfreemap.org/) and [OpenStreetMap](https://www.openstreetmap.org/copyright).
-- `src/tiles.ts` fetches vector tiles and extracts extruded building geometry plus water/grass polygon rings. `src/camera.ts` manages the damped camera and normalized Web Mercator coordinates, and emits typed `position`, `center`, `zoom`, `orientation`, and `change` events. `src/main.ts` responds to camera changes, rasterizes ground colors into tile textures, streams fallback tiles, and caches tile groups with `lru-cache`.
+- `src/tiles.ts` fetches vector tiles and extracts extruded building geometry plus water/grass/park/street/path/bridge polygon rings. `src/camera.ts` manages the damped camera and normalized Web Mercator coordinates, and emits typed `position`, `center`, `zoom`, `orientation`, and `change` events. `src/main.ts` responds to camera changes, rasterizes distinct grass, park, water, street, path, and bridge colors into tile textures, streams fallback tiles, and caches tile groups with `lru-cache`.
 - Tile coordinates use the normalized Web Mercator world convention: `floor(worldX * 2^z)`, `floor(worldY * 2^z)`. X is kept unwrapped for continuous panning and normalized for tile requests; Y is clamped to the valid world range.
 - Tile detail drops from the source maximum to z13 when zoomed out; z13 is the coarsest building level in this source.
-- Buildings are extruded from their vector-tile polygon footprints, including interior rings, with vertical heights exaggerated 3× for legibility. Roads and simulation features have been removed.
+- Buildings are extruded from their vector-tile polygon footprints, including interior rings, with vertical heights exaggerated 3× for legibility. Streets and paths are painted onto the floor texture with separate colors, and bridges use a darker road color. Simulation features are not rendered.

@@ -21,6 +21,7 @@ button, a { color: inherit; font: inherit; }
 #world canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 #world canvas.is-dragging { cursor: grabbing; }
 #world canvas.is-orbiting { cursor: move; }
+#world canvas.is-building-hovered:not(.is-dragging):not(.is-orbiting) { cursor: pointer; }
 
 .status-panel, .location-picker, .help-panel {
   position: absolute;
