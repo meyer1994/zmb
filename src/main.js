@@ -7,15 +7,21 @@ import './style.css';
 const STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
 const TILE_EXTENT_FALLBACK = 4096;
-// Buffer sizes are tile rings around the camera's center tile.
+// Prefetch this many tile rings beyond the camera viewport bounds.
 const TILE_STREAM_CONFIG = {
-  buffer: { x: 2, y: 2 },
+  buffer: { x: 1, y: 1 },
   maxConcurrentDownloads: 6,
 };
 const MIN_BUILDING_TILE_ZOOM = 14;
 const TRACKPAD_PAN_SENSITIVITY = 0.55;
 const TRACKPAD_PINCH_SENSITIVITY = 0.0018;
 const BUILDING_PALETTE = ['#d4be96', '#c7b189', '#dfcba5', '#bda77f', '#e0c99c', '#cdbb9d'];
+const LAND_PALETTE = {
+  grass: '#adbf8b',
+  park: '#9eb47b',
+  wood: '#81986d',
+  pitch: '#c0bd8d',
+};
 const ROAD_PALETTE = {
   motorway: '#d5ad75',
   primary: '#e4c38d',
@@ -68,28 +74,28 @@ const makeFlatMaterial = (color) => new THREE.MeshBasicMaterial({
   depthWrite: false,
   toneMapped: false,
 });
+const makeFlatVertexMaterial = () => new THREE.MeshBasicMaterial({
+  color: '#ffffff',
+  vertexColors: true,
+  side: THREE.DoubleSide,
+  depthTest: false,
+  depthWrite: false,
+  toneMapped: false,
+});
 
 const materials = {
   flat: {
     ground: makeFlatMaterial('#aab88c'),
-    grass: makeFlatMaterial('#adbf8b'),
-    park: makeFlatMaterial('#9eb47b'),
-    wood: makeFlatMaterial('#81986d'),
-    pitch: makeFlatMaterial('#c0bd8d'),
+    land: makeFlatVertexMaterial(),
     water: makeFlatMaterial('#82b5bd'),
-    road: Object.fromEntries(Object.entries(ROAD_PALETTE).map(([name, color]) => [name, makeFlatMaterial(color)])),
+    building: makeFlatVertexMaterial(),
+    road: makeFlatVertexMaterial(),
   },
   ground: new THREE.MeshStandardMaterial({ color: '#aab88c', roughness: 1, flatShading: true }),
-  grass: new THREE.MeshStandardMaterial({ color: '#adbf8b', roughness: 1, flatShading: true }),
-  park: new THREE.MeshStandardMaterial({ color: '#9eb47b', roughness: 1, flatShading: true }),
-  wood: new THREE.MeshStandardMaterial({ color: '#81986d', roughness: 1, flatShading: true }),
-  pitch: new THREE.MeshStandardMaterial({ color: '#c0bd8d', roughness: 1, flatShading: true }),
+  land: new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 1, flatShading: true }),
   water: new THREE.MeshStandardMaterial({ color: '#82b5bd', roughness: 0.88, flatShading: true }),
-  building: BUILDING_PALETTE.map((color) => new THREE.MeshStandardMaterial({ color, roughness: 0.94, flatShading: true })),
-  road: Object.fromEntries(Object.entries(ROAD_PALETTE).map(([name, color]) => [
-    name,
-    new THREE.MeshStandardMaterial({ color, roughness: 1, flatShading: true, side: THREE.DoubleSide }),
-  ])),
+  building: new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 0.94, flatShading: true }),
+  road: new THREE.MeshStandardMaterial({ color: '#ffffff', vertexColors: true, roughness: 1, flatShading: true, side: THREE.DoubleSide }),
 };
 
 const tileRoot = new THREE.Group();
@@ -112,7 +118,7 @@ const FIXED_ELEVATION = THREE.MathUtils.degToRad(52);
 const ROTATION_STEP = Math.PI / 2;
 let azimuth = Math.PI / 4;
 let cameraDistance = 3100;
-let lastCenterTile = '';
+let lastTileRange = '';
 let dragging = null;
 
 function longitudeToWorldX(longitude) {
@@ -207,7 +213,7 @@ function updateSourceTileZoom() {
   nextZoom = Math.min(maxSourceTileZoom, Math.max(minimumZoom, nextZoom));
   if (nextZoom !== sourceTileZoom) {
     sourceTileZoom = nextZoom;
-    lastCenterTile = '';
+    lastTileRange = '';
   }
 }
 
@@ -261,21 +267,52 @@ function tileDescriptor(rawX, tileY) {
   };
 }
 
+function getViewportTileBounds(zoom) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const corners = [
+    [rect.left, rect.top],
+    [rect.right, rect.top],
+    [rect.right, rect.bottom],
+    [rect.left, rect.bottom],
+  ];
+  const points = corners.map(([x, y]) => screenToGround(x, y)).filter(Boolean);
+  if (!points.length) {
+    const count = 2 ** zoom;
+    const x = Math.floor((cameraTarget.x / EARTH_CIRCUMFERENCE) * count);
+    const y = Math.floor((cameraTarget.z / EARTH_CIRCUMFERENCE) * count);
+    return { minX: x, maxX: x, minY: y, maxY: y };
+  }
+
+  const tileCount = 2 ** zoom;
+  const scale = tileCount / EARTH_CIRCUMFERENCE;
+  const worldXs = points.map((point) => cameraTarget.x + point.x);
+  const worldYs = points.map((point) => cameraTarget.z + point.z);
+  return {
+    minX: Math.floor(Math.min(...worldXs) * scale),
+    maxX: Math.floor(Math.max(...worldXs) * scale),
+    minY: Math.floor(Math.min(...worldYs) * scale),
+    maxY: Math.floor(Math.max(...worldYs) * scale),
+  };
+}
+
 function updateWantedTiles(force = false) {
   if (!worldReady) return;
   const count = 2 ** sourceTileZoom;
-  const centerX = Math.floor((cameraTarget.x / EARTH_CIRCUMFERENCE) * count);
-  const centerY = Math.floor((cameraTarget.z / EARTH_CIRCUMFERENCE) * count);
-  const centerKey = `${sourceTileZoom}/${centerX}/${centerY}`;
-  if (!force && centerKey === lastCenterTile) return;
-  lastCenterTile = centerKey;
+  const bounds = getViewportTileBounds(sourceTileZoom);
+  const bufferX = Math.max(0, Math.floor(TILE_STREAM_CONFIG.buffer.x));
+  const bufferY = Math.max(0, Math.floor(TILE_STREAM_CONFIG.buffer.y));
+  const minX = bounds.minX - bufferX;
+  const maxX = bounds.maxX + bufferX;
+  const minY = Math.max(0, bounds.minY - bufferY);
+  const maxY = Math.min(count - 1, bounds.maxY + bufferY);
+  const rangeKey = `${sourceTileZoom}/${minX}:${maxX}/${minY}:${maxY}`;
+  if (!force && rangeKey === lastTileRange) return;
+  lastTileRange = rangeKey;
 
   const wanted = new Map();
-  for (let dy = -TILE_STREAM_CONFIG.buffer.y; dy <= TILE_STREAM_CONFIG.buffer.y; dy += 1) {
-    const tileY = centerY + dy;
-    if (tileY < 0 || tileY >= count) continue;
-    for (let dx = -TILE_STREAM_CONFIG.buffer.x; dx <= TILE_STREAM_CONFIG.buffer.x; dx += 1) {
-      const descriptor = tileDescriptor(centerX + dx, tileY);
+  for (let tileY = minY; tileY <= maxY; tileY += 1) {
+    for (let tileX = minX; tileX <= maxX; tileX += 1) {
+      const descriptor = tileDescriptor(tileX, tileY);
       wanted.set(descriptor.key, descriptor);
     }
   }
@@ -529,6 +566,39 @@ function mergeBuckets(group, buckets, materialMap, verticalOffset = 0, renderOrd
   }
 }
 
+function mergeColorBuckets(group, buckets, colorByBucket, material, verticalOffset = 0, renderOrder = 0) {
+  const geometries = [];
+  for (const [name, bucketGeometries] of buckets) {
+    const colorValue = colorByBucket instanceof Map ? colorByBucket.get(name) : colorByBucket[name];
+    if (!colorValue) continue;
+    const color = new THREE.Color(colorValue);
+    for (const geometry of bucketGeometries) {
+      const vertexCount = geometry.getAttribute('position').count;
+      const colors = new Float32Array(vertexCount * 3);
+      for (let i = 0; i < vertexCount; i += 1) {
+        const offset = i * 3;
+        colors[offset] = color.r;
+        colors[offset + 1] = color.g;
+        colors[offset + 2] = color.b;
+      }
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geometries.push(geometry);
+    }
+  }
+
+  if (!geometries.length) return;
+  const merged = geometries.length === 1 ? geometries[0] : mergeGeometries(geometries, false);
+  for (const geometry of geometries) if (geometry !== merged) geometry.dispose();
+  if (!merged) return;
+  if (verticalOffset !== 0) merged.translate(0, verticalOffset, 0);
+  merged.computeBoundingSphere();
+  const mesh = new THREE.Mesh(merged, material);
+  mesh.renderOrder = renderOrder;
+  mesh.userData.baseRenderOrder = renderOrder;
+  mesh.frustumCulled = true;
+  group.add(mesh);
+}
+
 function featureMaterialIndex(feature, index) {
   let value = Number(feature.id ?? index * 31 + Number(feature.properties?.render_height ?? 0));
   value = Math.abs(Math.trunc(value));
@@ -619,7 +689,7 @@ function buildTile(vectorTile, descriptor) {
   // At small vector-tile zooms there are no buildings; render land/water/roads as
   // ordered flat layers instead of relying on sub-pixel height offsets and depth precision.
   const flatMode = descriptor.tileZoom <= 12;
-  const materialMap = new Map();
+  const buildingColors = new Map();
   const waterBuckets = new Map([['water', []]]);
   const landBuckets = new Map([['grass', []], ['park', []], ['wood', []], ['pitch', []]]);
   const roadBuckets = new Map(Object.keys(ROAD_PALETTE).map((key) => [key, []]));
@@ -677,7 +747,7 @@ function buildTile(vectorTile, descriptor) {
         geometry.translate(0, base, 0);
         addBucket(buildings, bucket, geometry);
       }
-      materialMap.set(bucket, materials.building[index]);
+      buildingColors.set(bucket, BUILDING_PALETTE[index]);
     }
   }
 
@@ -713,15 +783,10 @@ function buildTile(vectorTile, descriptor) {
     }
   }
 
-  mergeBuckets(group, landBuckets, new Map([
-    ['grass', flatMode ? materials.flat.grass : materials.grass],
-    ['park', flatMode ? materials.flat.park : materials.park],
-    ['wood', flatMode ? materials.flat.wood : materials.wood],
-    ['pitch', flatMode ? materials.flat.pitch : materials.pitch],
-  ]), flatMode ? 0 : 0.04, 1);
+  mergeColorBuckets(group, landBuckets, LAND_PALETTE, flatMode ? materials.flat.land : materials.land, flatMode ? 0 : 0.04, 1);
   mergeBuckets(group, waterBuckets, new Map([['water', flatMode ? materials.flat.water : materials.water]]), flatMode ? 0 : 0.05, 2);
-  mergeBuckets(group, buildings, materialMap, 0, 3);
-  mergeBuckets(group, roadBuckets, new Map(Object.entries(flatMode ? materials.flat.road : materials.road)), 0, 4);
+  mergeColorBuckets(group, buildings, buildingColors, flatMode ? materials.flat.building : materials.building, 0, 3);
+  mergeColorBuckets(group, roadBuckets, ROAD_PALETTE, flatMode ? materials.flat.road : materials.road, 0, 4);
 
   return group;
 }
@@ -784,7 +849,7 @@ function moveToCity(key) {
   cameraTarget.x = longitudeToWorldX(city.lng);
   cameraTarget.z = latitudeToWorldY(city.lat);
   cameraDistance = clampCameraDistance(3100);
-  lastCenterTile = '';
+  lastTileRange = '';
   locationButtons.forEach((button) => {
     const selected = button.dataset.location === key;
     button.classList.toggle('is-active', selected);
@@ -865,6 +930,7 @@ window.addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
   renderer.setSize(window.innerWidth, window.innerHeight);
+  updateCameraAndTiles();
 });
 
 function animate() {
