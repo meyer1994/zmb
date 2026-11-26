@@ -1,5 +1,8 @@
 import earcut, { flatten as flattenRings } from 'earcut';
+import { LRUCache } from 'lru-cache';
+import { TypedEmitter } from 'tiny-typed-emitter';
 import simplify from 'simplify-js';
+import type { CameraController } from './camera.ts';
 import { VectorTile } from '@mapbox/vector-tile';
 import type { VectorTileFeature, VectorTileLayer } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
@@ -19,6 +22,16 @@ export interface DecodedTileData {
   grass: FloorGeometryData;
   parks: FloorGeometryData;
   water: FloorGeometryData;
+}
+export interface LoadedTile extends TileCoordinate { key: string; data: DecodedTileData }
+export interface TileView { zoom: number; desiredKeys: string[] }
+export interface TileStatus { ready: boolean; zoom: number; loaded: number; requested: number }
+export interface TileLoaderEvents {
+  tileLoaded: (tile: LoadedTile) => void;
+  tileRemoved: (key: string) => void;
+  viewChanged: (view: TileView) => void;
+  status: (status: TileStatus) => void;
+  tileError: (detail: { tile: TileCoordinate; error: Error }) => void;
 }
 
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
@@ -252,24 +265,8 @@ function transportationWidthMeters(properties: VectorTileFeature['properties'], 
   return 6;
 }
 
-/** Fetches vector tiles and builds extruded buildings plus floor-color polygons. */
-export class TilePipeline {
-  private template = '';
-
-  configure(template: string): void {
-    this.template = template;
-  }
-
-  async download(tile: TileCoordinate): Promise<ArrayBuffer> {
-    if (!this.template) throw new Error('Tile source is not configured');
-    const count = 2 ** tile.z;
-    const x = ((tile.x % count) + count) % count;
-    const url = this.template.replace('{z}', String(tile.z)).replace('{x}', String(x)).replace('{y}', String(tile.y));
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Tile request failed (${response.status})`);
-    return response.arrayBuffer();
-  }
-
+/** Decodes vector tile bytes into render-ready geometry. */
+export class TileDecoder {
   decode(bytes: ArrayBuffer, tile: TileCoordinate): DecodedTileData {
     const vectorTile = new VectorTile(new PbfReader(new Uint8Array(bytes)));
     const tileCount = 2 ** tile.z;
@@ -393,4 +390,165 @@ export class TilePipeline {
   }
 }
 
-export const tiles = new TilePipeline();
+const TILE_STREAM_CONFIG = { maxConcurrentDownloads: 6, maxCacheSize: 169, minBuildingZoom: 13, maxBuildingZoom: 14 };
+const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
+
+/** Loads camera-visible vector tiles and emits typed lifecycle events. */
+export class TileLoader extends TypedEmitter<TileLoaderEvents> {
+  private readonly decoder = new TileDecoder();
+  private readonly cache: LRUCache<string, LoadedTile>;
+  private readonly inflight = new Set<string>();
+  private readonly queuedKeys = new Set<string>();
+  private readonly queue: TileCoordinate[] = [];
+  private activeDownloads = 0;
+  private tileTemplate = '';
+  private sourceZoom = TILE_STREAM_CONFIG.maxBuildingZoom;
+  private sourceMaxZoom = TILE_STREAM_CONFIG.maxBuildingZoom;
+  private desiredKeys = new Set<string>();
+  private lastStreamKey = '';
+  private ready = false;
+  private readonly onCameraChange = (): void => this.updateWantedTiles();
+
+  constructor(private readonly camera: CameraController) {
+    super();
+    this.cache = new LRUCache<string, LoadedTile>({
+      max: TILE_STREAM_CONFIG.maxCacheSize,
+      dispose: (tile) => this.emit('tileRemoved', tile.key),
+    });
+    camera.on('change', this.onCameraChange);
+  }
+
+  async initialize(): Promise<void> {
+    this.emitStatus();
+    const styleResponse = await fetch('https://tiles.openfreemap.org/styles/liberty');
+    if (!styleResponse.ok) throw new Error(`Style request failed (${styleResponse.status})`);
+    const style = await styleResponse.json() as { sources: Record<string, { type?: string; url?: string }> };
+    const source = Object.values(style.sources).find((candidate) => candidate.type === 'vector' && candidate.url);
+    if (!source?.url) throw new Error('No vector tile source found');
+    const metadataResponse = await fetch(source.url);
+    if (!metadataResponse.ok) throw new Error(`Tile metadata request failed (${metadataResponse.status})`);
+    const metadata = await metadataResponse.json() as { tiles?: string[]; maxzoom?: number };
+    if (!metadata.tiles?.length) throw new Error('No vector tile URLs found');
+
+    this.tileTemplate = metadata.tiles[0];
+    const advertisedMaxZoom = Number(metadata.maxzoom ?? TILE_STREAM_CONFIG.maxBuildingZoom);
+    this.sourceMaxZoom = Math.min(TILE_STREAM_CONFIG.maxBuildingZoom, Math.max(0,
+      Number.isFinite(advertisedMaxZoom) ? Math.floor(advertisedMaxZoom) : TILE_STREAM_CONFIG.maxBuildingZoom));
+    this.sourceZoom = this.sourceMaxZoom;
+    this.ready = true;
+    this.lastStreamKey = '';
+    this.updateWantedTiles(true);
+  }
+
+  private tileKey(tile: TileCoordinate): string { return `${tile.z}/${tile.x}/${tile.y}`; }
+
+  private updateSourceZoom(): void {
+    const minimumZoom = Math.min(TILE_STREAM_CONFIG.minBuildingZoom, this.sourceMaxZoom);
+    const visibleSpan = 2 * this.camera.cameraDistance * Math.tan(this.camera.camera.fov * Math.PI / 360);
+    let nextZoom = this.sourceZoom;
+    while (nextZoom > minimumZoom && visibleSpan > this.camera.tileSpan(nextZoom) * 2.8) nextZoom -= 1;
+    while (nextZoom < this.sourceMaxZoom && visibleSpan < this.camera.tileSpan(nextZoom + 1) * 1.15) nextZoom += 1;
+    nextZoom = clamp(nextZoom, minimumZoom, this.sourceMaxZoom);
+    if (nextZoom !== this.sourceZoom) {
+      this.sourceZoom = nextZoom;
+      this.lastStreamKey = '';
+    }
+  }
+
+  private updateWantedTiles(force = false): void {
+    if (!this.ready) return;
+    this.updateSourceZoom();
+    const center = this.camera.worldToTile(this.sourceZoom);
+    const distanceInTiles = this.camera.cameraDistance / this.camera.tileSpan(this.sourceZoom);
+    const radius = clamp(Math.ceil(distanceInTiles * 0.65) + 1, 2, 6);
+    const streamKey = `${this.sourceZoom}/${center.x}/${center.y}/${radius}`;
+    if (!force && streamKey === this.lastStreamKey) return;
+    this.lastStreamKey = streamKey;
+
+    const count = 2 ** this.sourceZoom;
+    const wanted = new Map<string, TileCoordinate>();
+    for (let y = Math.max(0, center.y - radius); y <= Math.min(count - 1, center.y + radius); y += 1) {
+      for (let x = center.x - radius; x <= center.x + radius; x += 1) {
+        const tile = { x, y, z: this.sourceZoom };
+        wanted.set(this.tileKey(tile), tile);
+      }
+    }
+    this.desiredKeys = new Set(wanted.keys());
+    this.emit('viewChanged', { zoom: this.sourceZoom, desiredKeys: [...this.desiredKeys] });
+    for (const key of [...this.queuedKeys]) {
+      if (!this.desiredKeys.has(key)) this.queuedKeys.delete(key);
+    }
+    for (let index = this.queue.length - 1; index >= 0; index -= 1) {
+      if (!this.queuedKeys.has(this.tileKey(this.queue[index]))) this.queue.splice(index, 1);
+    }
+    for (const [key, tile] of wanted) {
+      if (this.cache.get(key) || this.inflight.has(key) || this.queuedKeys.has(key)) continue;
+      this.queue.push(tile);
+      this.queuedKeys.add(key);
+    }
+    this.evictTiles(center);
+    this.emitStatus();
+    this.pumpQueue();
+  }
+
+  private async download(tile: TileCoordinate): Promise<ArrayBuffer> {
+    const count = 2 ** tile.z;
+    const x = ((tile.x % count) + count) % count;
+    const url = this.tileTemplate.replace('{z}', String(tile.z)).replace('{x}', String(x)).replace('{y}', String(tile.y));
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Tile request failed (${response.status})`);
+    return response.arrayBuffer();
+  }
+
+  private pumpQueue(): void {
+    while (this.activeDownloads < TILE_STREAM_CONFIG.maxConcurrentDownloads && this.queue.length) {
+      const tile = this.queue.shift()!;
+      const key = this.tileKey(tile);
+      this.queuedKeys.delete(key);
+      if (!this.desiredKeys.has(key) || this.inflight.has(key) || this.cache.has(key)) continue;
+      this.inflight.add(key);
+      this.activeDownloads += 1;
+      void this.loadTile(tile).catch((cause: unknown) => {
+        const error = cause instanceof Error ? cause : new Error(String(cause));
+        this.emit('tileError', { tile, error });
+      }).finally(() => {
+        this.inflight.delete(key);
+        this.activeDownloads -= 1;
+        this.emitStatus();
+        this.pumpQueue();
+      });
+    }
+  }
+
+  private async loadTile(tile: TileCoordinate): Promise<void> {
+    const key = this.tileKey(tile);
+    const bytes = await this.download(tile);
+    if (!this.desiredKeys.has(key)) return;
+    const loaded: LoadedTile = { ...tile, key, data: this.decoder.decode(bytes, tile) };
+    if (!this.desiredKeys.has(key)) return;
+    this.cache.set(key, loaded);
+    this.emit('tileLoaded', loaded);
+    this.evictTiles(this.camera.worldToTile(this.sourceZoom));
+    this.emitStatus();
+  }
+
+  private evictTiles(center: TileCoordinate): void {
+    const keepRadius = clamp(Math.ceil((this.camera.cameraDistance / this.camera.tileSpan(this.sourceZoom)) * 0.65) + 2, 3, 7);
+    const complete = this.desiredKeys.size > 0 && [...this.desiredKeys].every((key) => this.cache.has(key));
+    for (const [key, tile] of [...this.cache.entries()]) {
+      if (complete) {
+        if (!this.desiredKeys.has(key)) this.cache.delete(key);
+        continue;
+      }
+      const scale = 2 ** (this.sourceZoom - tile.z);
+      const tileX = (tile.x + 0.5) * scale;
+      const tileY = (tile.y + 0.5) * scale;
+      if (Math.abs(tileX - (center.x + 0.5)) > keepRadius + 1 || Math.abs(tileY - (center.y + 0.5)) > keepRadius + 1) this.cache.delete(key);
+    }
+  }
+
+  private emitStatus(): void {
+    const loaded = [...this.desiredKeys].filter((key) => this.cache.has(key)).length;
+    this.emit('status', { ready: this.ready, zoom: this.sourceZoom, loaded, requested: this.desiredKeys.size });
+  }
+}
