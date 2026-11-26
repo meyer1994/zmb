@@ -77,7 +77,7 @@ export class World {
     this.updateTileVisibility();
   }
 
-  update(tile: LoadedTile): void {
+  addTile(tile: LoadedTile): void {
     const camera = this.cameraController;
     if (!camera) return;
     const group = this.makeTileGroup(tile.data, tile.z);
@@ -95,7 +95,7 @@ export class World {
     this.updateTileVisibility();
   }
 
-  remove(key: string): void {
+  removeTile(key: string): void {
     const tile = this.tileGroups.get(key);
     if (!tile) return;
     if (this.hoveredBuilding?.tileKey === key) this.clearBuildingHover();

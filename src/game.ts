@@ -25,41 +25,37 @@ export class Game {
   private running = false;
 
   /** Pass a CSS selector for the element that will contain the Three.js canvas. */
-  constructor(containerQuery: string) {
-    const root = document.querySelector<HTMLElement>(containerQuery);
-    if (!root) throw new Error(`Game render container not found: ${containerQuery}`);
+  constructor(query: string) {
+    const root = document.querySelector<HTMLElement>(query);
+    if (!root) throw new Error(`Game render container not found: ${query}`);
     this.root = root;
   }
 
   async init(): Promise<void> {
     if (this.initialized) return;
 
+    this.loader = new TileLoader();
     this.world = new World(this.root);
     this.camera = new CameraController(this.world.camera);
     this.inputs = new CameraInput(this.world.camera, this.root);
-    this.loader = new TileLoader();
     this.simulation = new Simulation(this.world.scene, this.camera);
     this.world.updateCamera(this.camera);
 
-    this.inputs.on('input:pan', ({ x, z }) => this.camera.panByGroundDelta(x, z));
-    this.inputs.on('input:orbit', (deltaX, deltaY) => this.camera.orbitByPixels(deltaX, deltaY));
-    this.inputs.on('input:zoom', (deltaY) => this.camera.zoomByWheel(deltaY));
-    this.inputs.on('input:zoomStep', (direction) => this.camera.zoomByStep(direction));
-    this.inputs.on('input:move', (right, forward, dt) => this.camera.moveByKeys(right, forward, dt));
-    this.inputs.on('input:reset', () => this.camera.resetView());
+    this.inputs.on('input:reset', () => this.camera.reset());
+    this.inputs.on('input:zoom', (z) => this.camera.zoom(z));
+    this.inputs.on('input:pan', ({ x, z }) => this.camera.pan(x, z));
+    this.inputs.on('input:orbit', (x, y) => this.camera.orbit(x, y));
+    this.inputs.on('input:move', (r, f, dt) => this.camera.move(r, f, dt));
 
+    this.camera.on('update', (c) => this.world.updateCamera(c));
     this.camera.on('update:xyz', ({ x, y, z }) => this.loader.load(x, y, z));
     this.camera.on('update:lnglat', (coordinates) => this.updateCoordinateReadout(coordinates));
-    this.camera.on('update', (camera) => this.world.updateCamera(camera));
 
-    this.loader.on('tile:loaded', (tile) => {
-      this.world.update(tile);
-      this.simulation.addTile(tile);
-    });
-    this.loader.on('tile:removed', (key) => {
-      this.world.remove(key);
-      this.simulation.removeTile(key);
-    });
+    this.loader.on('tile:loaded', (tile) => this.world.addTile(tile));
+    this.loader.on('tile:removed', (key) => this.world.removeTile(key));
+    this.loader.on('tile:loaded', (tile) => this.simulation.addTile(tile));
+    this.loader.on('tile:removed', (key) => this.simulation.removeTile(key));
+
     this.loader.on('tiles:view', (view) => this.world.setTileView(view));
 
     document.querySelectorAll<HTMLButtonElement>('.location-chip').forEach((button) => {

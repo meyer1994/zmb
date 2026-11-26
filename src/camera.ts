@@ -55,24 +55,24 @@ export class CameraController extends TypedEmitter<CameraEvents> {
     this.emit('update:xyz', this.worldToTile(this.tileZoom));
   }
 
-  resetView(): void {
+  reset(): void {
     this.desiredYaw = 0.25;
     this.desiredPitch = 0.68;
     this.setDistance(DEFAULT_CAMERA_DISTANCE);
   }
 
   /** Pan by a local ground-plane delta in Three.js scene units. */
-  panByGroundDelta(deltaX: number, deltaZ: number): void {
+  pan(deltaX: number, deltaZ: number): void {
     this.desiredTarget.x += deltaX / WORLD_SIZE;
     this.desiredTarget.y = THREE.MathUtils.clamp(this.desiredTarget.y + deltaZ / WORLD_SIZE, 0, 1);
   }
 
-  orbitByPixels(deltaX: number, deltaY: number): void {
+  orbit(deltaX: number, deltaY: number): void {
     this.desiredYaw -= deltaX * 0.0065;
     this.desiredPitch = THREE.MathUtils.clamp(this.desiredPitch + deltaY * 0.0065, 0.15, Math.PI * 0.44);
   }
 
-  zoomByWheel(deltaY: number): void {
+  zoom(deltaY: number): void {
     this.setDistance(this.desiredDistance * Math.exp(deltaY * 0.001));
   }
 
@@ -80,7 +80,7 @@ export class CameraController extends TypedEmitter<CameraEvents> {
     this.setDistance(this.desiredDistance * Math.exp(-direction * 0.25));
   }
 
-  moveByKeys(right: number, forward: number, dt: number): void {
+  move(right: number, forward: number, dt: number): void {
     if (!right && !forward) return;
     const cosYaw = Math.cos(this.desiredYaw);
     const sinYaw = Math.sin(this.desiredYaw);
