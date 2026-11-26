@@ -4,6 +4,7 @@ import { TypedEmitter } from 'tiny-typed-emitter';
 const MAX_MERCATOR_LATITUDE = 85.0511287798;
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
 export const WORLD_SCALE = 0.05;
+export const DEFAULT_CAMERA_DISTANCE = 200;
 export const WORLD_SIZE = EARTH_CIRCUMFERENCE * WORLD_SCALE;
 
 export interface TileCoordinate { x: number; y: number; z: number }
@@ -39,8 +40,8 @@ export class CameraController extends TypedEmitter<CameraControllerEvents> {
   private drag: DragState | null = null;
   private target: WorldCoordinate = { x: 0.5, y: 0.5 };
   private desiredTarget: WorldCoordinate = { x: 0.5, y: 0.5 };
-  private distance = 55;
-  private desiredDistance = 55;
+  private distance = DEFAULT_CAMERA_DISTANCE;
+  private desiredDistance = DEFAULT_CAMERA_DISTANCE;
   private yaw = 0.25;
   private desiredYaw = 0.25;
   private pitch = 0.68;
@@ -65,7 +66,7 @@ export class CameraController extends TypedEmitter<CameraControllerEvents> {
   resetView(): void {
     this.desiredYaw = 0.25;
     this.desiredPitch = 0.68;
-    this.setDistance(55);
+    this.setDistance(DEFAULT_CAMERA_DISTANCE);
   }
 
   worldToTile(zoom: number, world = this.desiredTarget): TileCoordinate {

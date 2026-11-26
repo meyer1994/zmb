@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { LRUCache } from 'lru-cache';
-import { CameraController, type TileCoordinate } from './camera.ts';
+import { CameraController, DEFAULT_CAMERA_DISTANCE, type TileCoordinate } from './camera.ts';
 import { tiles, type DecodedTileData } from './tiles.ts';
 import './style.css';
 
@@ -283,7 +283,7 @@ async function loadTile(tile: TileDescriptor): Promise<void> {
 function setCity(key: CityKey): void {
   const city = cities[key];
   cameraController.setCenter(city.lng, city.lat);
-  cameraController.setDistance(55);
+  cameraController.setDistance(DEFAULT_CAMERA_DISTANCE);
   cityButtons.forEach((button) => {
     const selected = button.dataset.location === key;
     button.classList.toggle('is-active', selected);
