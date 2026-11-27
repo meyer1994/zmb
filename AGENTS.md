@@ -13,7 +13,7 @@ pnpm install        # Install dependencies
 pnpm dev            # Start the Vite development server
 pnpm typecheck      # Check TypeScript types
 pnpm lint           # Lint JavaScript and TypeScript files
-pnpm lint -- --fix  # Lint JavaScript and TypeScript files
+pnpm lint -- --fix  # prefer this over pnpm lint
 pnpm format         # Apply ESLint autofixes and formatting
 pnpm build          # Type-check and create a production build in dist/
 pnpm preview        # Preview the production build
