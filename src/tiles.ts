@@ -27,7 +27,7 @@ export interface LoadedTile extends TileCoordinate { key: string; data: DecodedT
 export interface TilesEvents { 'tile:ready': (tile: LoadedTile) => void }
 interface TileDecodeResponse { id: number; data?: DecodedTileData; error?: string }
 
-const TILE_STREAM_CONFIG = { maxBuildingZoom: 14 };
+const TILE_STREAM_CONFIG = { maxBuildingZoom: 18 };
 
 /** Streams requested tiles through a decode worker and emits them when ready. */
 export class Tiles extends TypedEmitter<TilesEvents> {

@@ -20,14 +20,14 @@ pnpm preview   # Preview the production build
 - `src/inputs.ts` — typed `input:*` pointer/keyboard events translated into camera commands; binds to the Game render-root element.
 - `src/tiles.ts` — `Tiles` download coordinator plus decoded-tile types; accepts XYZ updates and emits `tile:ready` as worker results arrive, without a tile-data cache.
 - `src/tiles.worker.ts` — vector-tile decoding, building normals, and packed walkability-mask preprocessing.
-- `src/world.ts` — Three.js scene, floor textures, building meshes, and hover highlighting.
-- `src/simulation.ts` — 1,000 instanced wandering dots, simulation start/step timing, 1×–16× speed control, and precomputed building/water walkability masks.
+- `src/world.ts` — Three.js scene, floor textures, building meshes, hover highlighting, and instanced dot rendering.
+- `src/simulation.ts` — camera-independent dot state, simulation start/step timing, 1×–16× speed control, and precomputed building/water walkability masks; emits `update:dot` frames.
 - `src/style.css` — app layout and styling.
 - `public/favicon.svg` — app favicon.
 
 ## Notes
 
 - Map data comes from the OpenFreeMap Liberty vector-tile source. The app builds its own Three.js geometry and floor textures; it does not render the map style through MapLibre.
-- Keep responsibilities typed and modular: `Game` gets its render root from a CSS selector, wires `input:*` events to `CameraController`, and uses `utils.xyzFromCamera()` on camera updates to call `Tiles.load(x, y, z)`. `tile:ready` updates `World` and `Simulation` incrementally; do not add tile-view or tile-removal events.
+- Keep responsibilities typed and modular: `Game` gets its render root from a CSS selector, wires `input:*` events to `CameraController`, and uses `utils.xyzFromCamera()` on camera updates to call `Tiles.load(x, y, z)`. `tile:ready` updates `World` and `Simulation` incrementally, and `Simulation.update:dot` updates the dot instances in `World`; wire both through `Game`. Do not add tile-view or tile-removal events.
 - Vector-tile decoding, building bounds/normals, floor-texture rasterization, and walkability-mask generation run in a Web Worker. Keep GPU mesh creation on the main thread and let Three.js frustum-cull tile meshes.
 - The camera stores scene-space focus and zoom coordinates; `utils.ts` translates them into normalized Web Mercator, lat/lng, and XYZ. `Tiles` streams the resulting coordinates without retaining decoded tile data; `World` and `Simulation` keep only currently requested tile meshes/masks. Tile detail is capped at the source maximum and coarsens to z13 when zoomed out.
