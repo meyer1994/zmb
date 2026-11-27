@@ -140,6 +140,7 @@ export class Game {
 
   private updateCameraView(): void {
     this.world.updateView(this.camera.distance);
+    this.world.setDotBrightness(this.camera.zoomOutFactor);
     const focus = this.camera.focus;
     const zoom = tileZoomFromDistance(this.camera.distance, this.world.camera.fov, this.tileZoomRange);
     const center = xyzFromLocalPosition(focus.x, focus.z, this.mapOrigin, zoom);

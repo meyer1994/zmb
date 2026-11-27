@@ -54,6 +54,12 @@ export class CameraController extends TypedEmitter<CameraEvents> {
     return this.camera.position.distanceTo(this.controls.target);
   }
 
+  get zoomOutFactor(): number {
+    const range = this.maxZoom - this.minZoom;
+    if (range <= 0) return 0;
+    return Math.max(0, Math.min(1, (this.distance - this.minZoom) / range));
+  }
+
   setMovement(right: number, forward: number): void {
     this.movementRight = right;
     this.movementForward = forward;

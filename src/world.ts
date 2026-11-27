@@ -111,6 +111,7 @@ export class World {
   private readonly tileGroups = new Map<string, RenderedTile>();
   private activeTileKeys = new Set<string>();
   private style: WorldStyle = WORLD_STYLE;
+  private dotBrightness = 0;
   private readonly hemisphereLight: THREE.HemisphereLight;
   private readonly sunlight: THREE.DirectionalLight;
   private readonly buildingMaterial = new THREE.MeshStandardMaterial({
@@ -211,6 +212,16 @@ export class World {
     this.updateDotInstances(frame, this.mapOrigin);
   }
 
+  setDotBrightness(zoomOutFactor: number): void {
+    this.dotBrightness = Math.max(0, Math.min(1, zoomOutFactor));
+    if (this.dots) {
+      (this.dots.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.75 + this.dotBrightness * 2.25;
+    }
+    if (this.glows) {
+      (this.glows.material as THREE.MeshBasicMaterial).opacity = 0.8 + this.dotBrightness * 0.8;
+    }
+  }
+
   resize(width: number, height: number): void {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -265,7 +276,7 @@ export class World {
     const dotMaterial = new THREE.MeshStandardMaterial({
       color: this.style.dots.body,
       emissive: this.style.dots.emissive,
-      emissiveIntensity: 0.75,
+      emissiveIntensity: 0.75 + this.dotBrightness * 2.25,
       roughness: 0.8,
       toneMapped: false,
     });
@@ -280,7 +291,7 @@ export class World {
       map: World.makeGlowTexture(),
       color: this.style.dots.glow,
       transparent: true,
-      opacity: 0.8,
+      opacity: 0.8 + this.dotBrightness * 0.8,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
@@ -315,7 +326,8 @@ export class World {
 
       this.glowDummy.position.set(x, 0.035, z);
       this.glowDummy.rotation.set(0, 0, 0);
-      this.glowDummy.scale.set(1.2, 1, 1.2);
+      const glowScale = 1.2 + this.dotBrightness * 6.8;
+      this.glowDummy.scale.set(glowScale, 1, glowScale);
       this.glowDummy.updateMatrix();
       this.glows.setMatrixAt(i, this.glowDummy.matrix);
     }
