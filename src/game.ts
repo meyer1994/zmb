@@ -85,7 +85,7 @@ export class Game {
     this.uiInputs.on('input:mapStyle', (style) => this.setStyle(style));
 
     // hook simulation to the view
-    this.simulation.on('update:dot', (frame) => this.world.updateDots(frame));
+    this.simulation.on('update:dots', (frame) => this.world.updateDots(frame));
 
     // update view on camera update
     this.camera.on('update', () => this.updateCameraView());

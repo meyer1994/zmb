@@ -15,7 +15,7 @@ const clamp = (value: number, min: number, max: number): number => Math.max(min,
 export type SimulationSpeed = 1 | 2 | 4 | 8 | 16;
 
 export interface DotFrame { positions: Float32Array; infected: Uint8Array; count: number }
-export interface SimulationEvents { 'update:dot': (frame: DotFrame) => void }
+export interface SimulationEvents { 'update:dots': (frame: DotFrame) => void }
 interface Point { x: number; z: number }
 interface WalkabilityTile { key: string; x: number; y: number; z: number; mask: WalkabilityMask }
 
@@ -280,7 +280,8 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     }
   }
 
+  /** Per-dot emits were too CPU intensive and crashed Firefox, so emit all dots in one batch. */
   private emitDots(): void {
-    this.emit('update:dot', { positions: this.positions, infected: this.infected, count: this.count });
+    this.emit('update:dots', { positions: this.positions, infected: this.infected, count: this.count });
   }
 }
