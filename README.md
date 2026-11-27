@@ -22,6 +22,7 @@ pnpm preview
 - Use WASD or arrow keys to move the camera target.
 - Press `+` / `-` to zoom and `R` to reset the camera orientation and distance.
 - Use the city buttons to jump to San Francisco, Lisbon, or Tokyo.
+- Choose a simulation speed of 1×, 2×, 4×, or 8×.
 
 ## Notes
 
@@ -30,4 +31,4 @@ pnpm preview
 - Tile coordinates use the normalized Web Mercator world convention: `floor(worldX * 2^z)`, `floor(worldY * 2^z)`. X is kept unwrapped for continuous panning and normalized for tile requests; Y is clamped to the valid world range.
 - Tile detail drops from the source maximum to z13 when zoomed out; z13 is the coarsest building level in this source. Tile decoding simplifies rings with `simplify-js`; floor colors are rasterized into per-tile textures.
 - Buildings are extruded from their vector-tile polygon footprints, including interior rings, with vertical heights exaggerated 3× for legibility. Streets and paths are painted onto the floor texture with separate colors, and bridges use a darker road color.
-- The simulation renders 1,000 instanced dots. Building footprint polygons from the currently rendered tiles are spatially indexed and used for collision avoidance.
+- The simulation renders 1,000 instanced dots that avoid buildings and water. Call `Simulation.start()` once, then `Simulation.tick(dt)` for each step; `startTime`, `stepCount`, and `elapsedSeconds` expose its timing. Building and water polygons from rendered tiles are spatially indexed as impassable areas.

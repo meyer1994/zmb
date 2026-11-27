@@ -59,6 +59,27 @@ button, a { color: inherit; font: inherit; }
 .location-chip:hover { background: rgba(90, 120, 88, 0.1); color: #293b2c; }
 .location-chip.is-active { background: rgba(94, 133, 87, 0.18); color: #38573b; }
 
+.simulation-speed {
+  position: absolute;
+  z-index: 2;
+  top: 110px;
+  left: 14px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel);
+  box-shadow: 0 4px 18px rgba(30, 40, 28, 0.12);
+  backdrop-filter: blur(9px);
+}
+.speed-label { padding: 0 5px; color: var(--muted); font: 8px var(--mono); letter-spacing: 0.08em; }
+.speed-options { display: flex; gap: 2px; }
+.speed-option { min-width: 30px; padding: 5px 6px; border: 0; border-radius: 3px; background: transparent; color: #687469; cursor: pointer; font: 9px var(--mono); }
+.speed-option:hover { background: rgba(90, 120, 88, 0.1); color: #293b2c; }
+.speed-option.is-active { background: rgba(94, 133, 87, 0.18); color: #38573b; }
+
 .help-panel { right: 14px; bottom: 14px; display: flex; flex-direction: column; gap: 5px; padding: 10px 12px; color: #657164; font-size: 10px; }
 .help-panel strong { margin-bottom: 1px; color: #405142; font: 9px var(--mono); letter-spacing: 0.12em; }
 .data-credit { position: absolute; z-index: 2; bottom: 17px; left: 14px; color: #627064; font: 8px var(--mono); letter-spacing: 0.06em; text-shadow: 0 1px 4px rgba(255,255,255,.7); }
@@ -70,6 +91,9 @@ button, a { color: inherit; font: inherit; }
   .map-readout { padding-left: 7px; font-size: 7px; }
   .location-picker { top: 52px; left: 9px; }
   .location-chip { padding: 6px; font-size: 7px; }
+  .simulation-speed { top: 98px; left: 9px; gap: 4px; padding: 4px; }
+  .speed-label { padding: 0 3px; font-size: 7px; }
+  .speed-option { min-width: 27px; padding: 5px 4px; font-size: 8px; }
   .picker-label { padding: 0 4px; font-size: 7px; }
   .help-panel { right: 9px; bottom: 9px; max-width: 58vw; padding: 8px; font-size: 9px; }
   .data-credit { bottom: 12px; left: 9px; max-width: 35vw; font-size: 6px; }

@@ -1,7 +1,7 @@
 import { Timer } from 'three';
 import { CameraController, DEFAULT_CAMERA_DISTANCE } from './camera.ts';
 import { CameraInput } from './inputs.ts';
-import { Simulation } from './simulation.ts';
+import { Simulation, type SimulationSpeed } from './simulation.ts';
 import { Tiles } from './tiles.ts';
 import { World } from './world.ts';
 
@@ -51,6 +51,8 @@ export class Game {
     this.camera.on('update:xyz', ({ x, y, z }) => this.tiles.load(x, y, z));
     this.camera.on('update:lnglat', (coordinates) => this.updateCoordinateReadout(coordinates));
 
+    this.bindSimulationSpeedControls();
+
     document.querySelectorAll<HTMLButtonElement>('.location-chip').forEach((button) => {
       button.addEventListener('click', () => {
         const key = button.dataset.location;
@@ -72,6 +74,7 @@ export class Game {
     if (!this.initialized) throw new Error('Call Game.init() before Game.start()');
     if (this.running) return;
     this.running = true;
+    this.simulation.start();
     this.timer.connect(document);
     this.world.renderer.setAnimationLoop((timestamp) => {
       this.timer.update(timestamp);
@@ -79,9 +82,8 @@ export class Game {
       this.inputs.update(dt);
       this.camera.update(dt);
       const visibleTiles = this.tiles.getRenderableTiles(this.camera);
-      const activeZoomTiles = visibleTiles.filter((tile) => tile.z === this.camera.tileZoomLevel);
-      this.simulation.setTiles(activeZoomTiles.length ? activeZoomTiles : visibleTiles);
-      this.simulation.update(dt);
+      this.simulation.setTiles(visibleTiles);
+      this.simulation.tick(dt);
       this.world.render(visibleTiles);
     });
   }
@@ -92,6 +94,22 @@ export class Game {
     this.world.renderer.setAnimationLoop(null);
     this.timer.disconnect();
     this.timer.reset();
+  }
+
+  private bindSimulationSpeedControls(): void {
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-simulation-speed]')];
+    buttons.forEach((button) => {
+      button.addEventListener('click', () => {
+        const speed = Number(button.dataset.simulationSpeed);
+        if (![1, 2, 4, 8].includes(speed)) return;
+        this.simulation.setSpeed(speed as SimulationSpeed);
+        buttons.forEach((option) => {
+          const active = option === button;
+          option.classList.toggle('is-active', active);
+          option.setAttribute('aria-pressed', String(active));
+        });
+      });
+    });
   }
 
   private setCity(key: CityKey): void {

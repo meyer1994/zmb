@@ -19,7 +19,7 @@ pnpm preview   # Preview the production build
 - `src/inputs.ts` — typed `input:*` pointer/keyboard events translated into camera commands; binds to the Game render-root element.
 - `src/tiles.ts` — MVT decoding plus the `Tiles` cache/streamer; accepts XYZ tile updates and returns cached tiles intersecting the camera viewport from a 1024-item LRU cache.
 - `src/world.ts` — Three.js scene, floor textures, building meshes, and hover highlighting.
-- `src/simulation.ts` — 1,000 instanced wandering dots and streamed building-footprint collision indexing.
+- `src/simulation.ts` — 1,000 instanced wandering dots, simulation start/step timing, 1×–8× speed control, and streamed building/water collision indexing.
 - `src/style.css` — app layout and styling.
 - `public/favicon.svg` — app favicon.
 

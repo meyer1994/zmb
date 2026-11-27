@@ -8,8 +8,10 @@ const DOT_RADIUS = 0.22;
 const DOT_SPEED_MIN = 0.3;
 const DOT_SPEED_MAX = 0.75;
 const WANDER_RADIUS = 220;
+const MAX_SIMULATION_STEP = 0.05;
+export type SimulationSpeed = 1 | 2 | 4 | 8;
 
-interface BuildingObstacle {
+interface CollisionObstacle {
   rings: Float32Array[];
   minX: number;
   maxX: number;
@@ -19,7 +21,7 @@ interface BuildingObstacle {
 }
 interface Point { x: number; z: number }
 
-/** 1,000 wandering ground dots with streamed building-footprint collisions. */
+/** 1,000 wandering ground dots that avoid streamed building footprints and water. */
 export class Simulation {
   readonly count: number;
   private readonly dots: THREE.InstancedMesh;
@@ -30,10 +32,14 @@ export class Simulation {
   private readonly headings: Float32Array;
   private readonly speeds: Float32Array;
   private readonly turnTimers: Float32Array;
-  private readonly obstacles = new Map<number, BuildingObstacle>();
+  private readonly obstacles = new Map<number, CollisionObstacle>();
   private readonly obstaclesByTile = new Map<string, number[]>();
   private readonly spatialGrid = new Map<string, Set<number>>();
   private nextObstacleId = 1;
+  private startedAt: number | null = null;
+  private completedSteps = 0;
+  private elapsedSimulationSeconds = 0;
+  private speedScale: SimulationSpeed = 1;
   private centerX = 0;
   private centerZ = 0;
 
@@ -78,15 +84,28 @@ export class Simulation {
     this.setCenter(this.camera.renderedWorldCenter.x, this.camera.renderedWorldCenter.y);
   }
 
+  /** Monotonic start timestamp in milliseconds, or null until started. */
+  get startTime(): number | null { return this.startedAt; }
+  get stepCount(): number { return this.completedSteps; }
+  get speed(): SimulationSpeed { return this.speedScale; }
+  get elapsedSeconds(): number { return this.elapsedSimulationSeconds; }
+
+  setSpeed(speed: SimulationSpeed): void {
+    this.speedScale = speed;
+  }
+
+  start(): void {
+    if (this.startedAt === null) this.startedAt = performance.now();
+  }
+
   /** Recenter and respawn the crowd when jumping to another city. */
   setCenter(worldX: number, worldY: number): void {
     this.centerX = worldX * WORLD_SIZE;
     this.centerZ = worldY * WORLD_SIZE;
     for (let i = 0; i < this.count; i += 1) {
-      const angle = Math.random() * Math.PI * 2;
-      const radius = Math.sqrt(Math.random()) * WANDER_RADIUS;
-      this.positions[i * 2] = this.centerX + Math.cos(angle) * radius;
-      this.positions[i * 2 + 1] = this.centerZ + Math.sin(angle) * radius;
+      const position = this.findValidSpawnPosition();
+      this.positions[i * 2] = position.x;
+      this.positions[i * 2 + 1] = position.z;
       this.headings[i] = Math.random() * Math.PI * 2;
       this.speeds[i] = DOT_SPEED_MIN + Math.random() * (DOT_SPEED_MAX - DOT_SPEED_MIN);
       this.turnTimers[i] = Math.random() * 2;
@@ -96,12 +115,16 @@ export class Simulation {
 
   setTiles(tiles: readonly LoadedTile[]): void {
     const visibleKeys = new Set(tiles.map((tile) => tile.key));
+    let hasNewObstacles = false;
     for (const tile of tiles) {
-      if (!this.obstaclesByTile.has(tile.key)) this.addTile(tile);
+      if (this.obstaclesByTile.has(tile.key)) continue;
+      this.addTile(tile);
+      hasNewObstacles ||= tile.data.buildings.footprints.length > 0 || tile.data.water.polygons.length > 0;
     }
     for (const key of [...this.obstaclesByTile.keys()]) {
       if (!visibleKeys.has(key)) this.removeTile(key);
     }
+    if (hasNewObstacles) this.relocateInvalidDots();
   }
 
   addTile(tile: LoadedTile): void {
@@ -111,7 +134,8 @@ export class Simulation {
     const originZ = (tile.y / count) * WORLD_SIZE;
     const ids: number[] = [];
 
-    for (const localRings of tile.data.buildings.footprints) {
+    const impassablePolygons = [...tile.data.buildings.footprints, ...tile.data.water.polygons];
+    for (const localRings of impassablePolygons) {
       if (!localRings.length || localRings[0].length < 6) continue;
       const rings = localRings.map((localRing) => {
         const globalRing = new Float32Array(localRing.length);
@@ -132,7 +156,7 @@ export class Simulation {
         minZ = Math.min(minZ, outer[i + 1]);
         maxZ = Math.max(maxZ, outer[i + 1]);
       }
-      const obstacle: BuildingObstacle = { rings, minX, maxX, minZ, maxZ, cells: [] };
+      const obstacle: CollisionObstacle = { rings, minX, maxX, minZ, maxZ, cells: [] };
       const id = this.nextObstacleId++;
       this.obstacles.set(id, obstacle);
       ids.push(id);
@@ -157,8 +181,77 @@ export class Simulation {
     this.obstaclesByTile.delete(key);
   }
 
-  update(dt: number): void {
-    const step = Math.min(Math.max(dt, 0), 0.05);
+  private relocateInvalidDots(): void {
+    let moved = false;
+    for (let i = 0; i < this.count; i += 1) {
+      const p = i * 2;
+      if (this.isValidPosition(this.positions[p], this.positions[p + 1])) continue;
+      const position = this.findValidSpawnPosition();
+      this.positions[p] = position.x;
+      this.positions[p + 1] = position.z;
+      moved = true;
+    }
+    if (moved) this.updateInstances();
+  }
+
+  private findValidSpawnPosition(): Point {
+    for (let attempt = 0; attempt < 128; attempt += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = Math.sqrt(Math.random()) * WANDER_RADIUS;
+      const candidate = { x: this.centerX + Math.cos(angle) * radius, z: this.centerZ + Math.sin(angle) * radius };
+      if (this.isValidPosition(candidate.x, candidate.z)) return candidate;
+    }
+
+    const spacing = 8;
+    for (let radius = 0; radius <= WANDER_RADIUS; radius += spacing) {
+      const samples = Math.max(8, Math.ceil((Math.PI * 2 * radius) / spacing));
+      for (let sample = 0; sample < samples; sample += 1) {
+        const angle = (sample / samples) * Math.PI * 2;
+        const x = this.centerX + Math.cos(angle) * radius;
+        const z = this.centerZ + Math.sin(angle) * radius;
+        if (this.isValidPosition(x, z)) return { x, z };
+      }
+    }
+
+    return { x: this.centerX, z: this.centerZ };
+  }
+
+  private isValidPosition(x: number, z: number): boolean {
+    const candidates = this.spatialGrid.get(this.cellKey(
+      Math.floor(x / COLLISION_CELL_SIZE), Math.floor(z / COLLISION_CELL_SIZE),
+    ));
+    if (!candidates) return true;
+
+    for (const id of candidates) {
+      const obstacle = this.obstacles.get(id);
+      if (!obstacle || x < obstacle.minX || x > obstacle.maxX || z < obstacle.minZ || z > obstacle.maxZ) continue;
+      if (!this.pointInRing(x, z, obstacle.rings[0])) continue;
+      let insideHole = false;
+      for (let i = 1; i < obstacle.rings.length; i += 1) {
+        if (this.pointInRing(x, z, obstacle.rings[i])) {
+          insideHole = true;
+          break;
+        }
+      }
+      if (!insideHole) return false;
+    }
+    return true;
+  }
+
+  tick(dt: number): void {
+    this.start();
+    this.completedSteps += 1;
+    const elapsed = Math.min(Math.max(dt, 0), MAX_SIMULATION_STEP) * this.speedScale;
+    this.elapsedSimulationSeconds += elapsed;
+    if (elapsed <= 0) return;
+
+    const substeps = Math.ceil(elapsed / MAX_SIMULATION_STEP);
+    const step = elapsed / substeps;
+    for (let substep = 0; substep < substeps; substep += 1) this.advanceAgents(step);
+    this.updateInstances();
+  }
+
+  private advanceAgents(step: number): void {
     for (let i = 0; i < this.count; i += 1) {
       const p = i * 2;
       this.turnTimers[i] -= step;
@@ -179,18 +272,17 @@ export class Simulation {
         nextZ = currentZ + Math.sin(this.headings[i]) * this.speeds[i] * step;
       }
 
-      const resolved = this.resolveCollisions(nextX, nextZ);
-      if (resolved.collided) {
+      if (this.isValidPosition(nextX, nextZ)) {
+        this.positions[p] = nextX;
+        this.positions[p + 1] = nextZ;
+      } else {
         this.headings[i] += Math.PI * (0.55 + Math.random() * 0.4);
         this.turnTimers[i] = 0.25 + Math.random() * 0.5;
       }
-      this.positions[p] = resolved.x;
-      this.positions[p + 1] = resolved.z;
     }
-    this.updateInstances();
   }
 
-  private indexObstacle(id: number, obstacle: BuildingObstacle): void {
+  private indexObstacle(id: number, obstacle: CollisionObstacle): void {
     const minCellX = Math.floor((obstacle.minX - DOT_RADIUS) / COLLISION_CELL_SIZE);
     const maxCellX = Math.floor((obstacle.maxX + DOT_RADIUS) / COLLISION_CELL_SIZE);
     const minCellZ = Math.floor((obstacle.minZ - DOT_RADIUS) / COLLISION_CELL_SIZE);
@@ -206,51 +298,6 @@ export class Simulation {
     }
   }
 
-  private resolveCollisions(x: number, z: number): { x: number; z: number; collided: boolean } {
-    let resolvedX = x;
-    let resolvedZ = z;
-    let collided = false;
-
-    // Recheck after each push in case the dot is in overlapping footprints.
-    for (let pass = 0; pass < 3; pass += 1) {
-      const cellX = Math.floor(resolvedX / COLLISION_CELL_SIZE);
-      const cellZ = Math.floor(resolvedZ / COLLISION_CELL_SIZE);
-      const candidates = this.spatialGrid.get(this.cellKey(cellX, cellZ));
-      if (!candidates) break;
-      let pushed = false;
-
-      for (const id of candidates) {
-        const obstacle = this.obstacles.get(id);
-        if (!obstacle || resolvedX < obstacle.minX - DOT_RADIUS || resolvedX > obstacle.maxX + DOT_RADIUS
-          || resolvedZ < obstacle.minZ - DOT_RADIUS || resolvedZ > obstacle.maxZ + DOT_RADIUS) continue;
-        const outerContains = this.pointInRing(resolvedX, resolvedZ, obstacle.rings[0]);
-        const insideHole = obstacle.rings.slice(1).some((ring) => this.pointInRing(resolvedX, resolvedZ, ring));
-        const insideSolid = outerContains && !insideHole;
-        const nearest = this.nearestBoundaryPoint(resolvedX, resolvedZ, obstacle.rings);
-        if (!nearest || (!insideSolid && nearest.distance >= DOT_RADIUS)) continue;
-
-        let dx = resolvedX - nearest.x;
-        let dz = resolvedZ - nearest.z;
-        let distance = Math.hypot(dx, dz);
-        if (distance < 1e-5) {
-          const angle = Math.random() * Math.PI * 2;
-          dx = Math.cos(angle);
-          dz = Math.sin(angle);
-          distance = 1;
-        }
-        const direction = insideSolid ? -1 : 1;
-        const pushDistance = insideSolid ? distance + DOT_RADIUS : DOT_RADIUS - distance;
-        resolvedX += (dx / distance) * direction * pushDistance;
-        resolvedZ += (dz / distance) * direction * pushDistance;
-        collided = true;
-        pushed = true;
-        break;
-      }
-      if (!pushed) break;
-    }
-    return { x: resolvedX, z: resolvedZ, collided };
-  }
-
   private pointInRing(x: number, z: number, ring: Float32Array): boolean {
     let inside = false;
     const count = ring.length / 2;
@@ -262,29 +309,6 @@ export class Simulation {
       if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
     }
     return inside;
-  }
-
-  private nearestBoundaryPoint(x: number, z: number, rings: Float32Array[]): { x: number; z: number; distance: number } | null {
-    let nearest: { x: number; z: number; distance: number } | null = null;
-    for (const ring of rings) {
-      const count = ring.length / 2;
-      for (let i = 0; i < count; i += 1) {
-        const next = (i + 1) % count;
-        const ax = ring[i * 2];
-        const az = ring[i * 2 + 1];
-        const bx = ring[next * 2];
-        const bz = ring[next * 2 + 1];
-        const dx = bx - ax;
-        const dz = bz - az;
-        const lengthSquared = dx * dx + dz * dz;
-        const t = lengthSquared ? THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / lengthSquared, 0, 1) : 0;
-        const px = ax + dx * t;
-        const pz = az + dz * t;
-        const distance = Math.hypot(x - px, z - pz);
-        if (!nearest || distance < nearest.distance) nearest = { x: px, z: pz, distance };
-      }
-    }
-    return nearest;
   }
 
   private cellKey(x: number, z: number): string { return `${x},${z}`; }
