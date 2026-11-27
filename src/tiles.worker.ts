@@ -1,9 +1,9 @@
-import earcut, { flatten as flattenRings } from 'earcut';
-import simplify from 'simplify-js';
-import { VectorTile } from '@mapbox/vector-tile';
 import type { VectorTileFeature, VectorTileLayer } from '@mapbox/vector-tile';
+import { VectorTile } from '@mapbox/vector-tile';
+import earcut, { flatten as flattenRings } from 'earcut';
 import { PbfReader } from 'pbf';
-import { EARTH_CIRCUMFERENCE, WORLD_SCALE } from './utils.ts';
+import simplify from 'simplify-js';
+
 import type {
   BuildingGeometryData,
   DecodedTileData,
@@ -13,6 +13,7 @@ import type {
   TileDecodeResponse,
   WalkabilityMask,
 } from './tiles.types.ts';
+import { EARTH_CIRCUMFERENCE, WORLD_SCALE } from './utils.ts';
 
 const BUILDING_HEIGHT_EXAGGERATION = 3;
 const GEOMETRY_SIMPLIFY_TOLERANCE = 3;

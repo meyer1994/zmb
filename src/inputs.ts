@@ -1,4 +1,5 @@
 import { TypedEmitter } from 'tiny-typed-emitter';
+
 import type { SimulationSpeed } from './simulation.ts';
 import { WORLD_STYLES, type WorldStyleName } from './world.ts';
 

@@ -1,4 +1,5 @@
 import { TypedEmitter } from 'tiny-typed-emitter';
+
 import type {
   DecodedTileData,
   TileCoordinate,
@@ -13,9 +14,9 @@ export type {
   FloorGeometryData,
   LoadedTile,
   MeshGeometryData,
+  TileCoordinate,
   TileDecodeRequest,
   TileDecodeResponse,
-  TileCoordinate,
   TilesEvents,
   WalkabilityMask,
 } from './tiles.types.ts';
@@ -30,6 +31,7 @@ export class Tiles extends TypedEmitter<TilesEvents> {
     resolve: (data: DecodedTileData) => void;
     reject: (error: Error) => void;
   }>();
+
   private workerError: Error | null = null;
   private tileTemplate = '';
   private sourceMaxZoom = TILE_STREAM_CONFIG.maxBuildingZoom;
@@ -64,8 +66,7 @@ export class Tiles extends TypedEmitter<TilesEvents> {
 
     this.tileTemplate = metadata.tiles[0];
     const advertisedMaxZoom = Number(metadata.maxzoom ?? TILE_STREAM_CONFIG.maxBuildingZoom);
-    this.sourceMaxZoom = Math.min(TILE_STREAM_CONFIG.maxBuildingZoom, Math.max(0,
-      Number.isFinite(advertisedMaxZoom) ? Math.floor(advertisedMaxZoom) : TILE_STREAM_CONFIG.maxBuildingZoom));
+    this.sourceMaxZoom = Math.min(TILE_STREAM_CONFIG.maxBuildingZoom, Math.max(0, Number.isFinite(advertisedMaxZoom) ? Math.floor(advertisedMaxZoom) : TILE_STREAM_CONFIG.maxBuildingZoom));
     this.ready = true;
     return this.sourceMaxZoom;
   }
@@ -114,5 +115,4 @@ export class Tiles extends TypedEmitter<TilesEvents> {
     const data = await this.decodeInWorker(await this.download(tile), tile);
     this.emit('tile:ready', { ...tile, key: this.tileKey(tile), data });
   }
-
 }

@@ -1,24 +1,25 @@
 import { Timer } from 'three';
+
 import { CameraController, DEFAULT_CAMERA_DISTANCE } from './camera.ts';
 import { KeyboardInputs, UIInputs } from './inputs.ts';
 import { Simulation } from './simulation.ts';
 import { Tiles } from './tiles.ts';
-import { World, type WorldStyle, type WorldStyleName } from './world.ts';
 import {
   DEFAULT_TILE_ZOOM_RANGE,
   lngLatFromLocalPosition,
-  tileZoomFromDistance,
-  worldPositionFromLngLat,
-  xyzFromLocalPosition,
   type MapOrigin,
   type TileCoordinate,
+  tileZoomFromDistance,
   type TileZoomRange,
+  worldPositionFromLngLat,
+  xyzFromLocalPosition,
 } from './utils.ts';
+import { World, type WorldStyle, type WorldStyleName } from './world.ts';
 
 const cities = {
   'san-francisco': { lng: -122.405, lat: 37.789 },
-  lisbon: { lng: -9.1393, lat: 38.7223 },
-  tokyo: { lng: 139.7671, lat: 35.6812 },
+  'lisbon': { lng: -9.1393, lat: 38.7223 },
+  'tokyo': { lng: 139.7671, lat: 35.6812 },
 };
 type CityKey = keyof typeof cities;
 const TILE_BUFFER_RADIUS = 3;
@@ -69,7 +70,7 @@ export class Game {
     // canvas is needed so we can listen for inputs on the canvas element
     this.camera = new CameraController(this.world.camera, this.world.canvas);
 
-    this.uiInputs = new UIInputs();  // buttons on the UI
+    this.uiInputs = new UIInputs(); // buttons on the UI
     this.inputs = new KeyboardInputs();
 
     // set the map origin and update the view

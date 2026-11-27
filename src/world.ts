@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { tilePosition, tileSpan, worldPositionFromLngLat, type MapOrigin, type TileCoordinate } from './utils.ts';
-import type { BuildingGeometryData, DecodedTileData, LoadedTile } from './tiles.types.ts';
+
 import type { DotFrame } from './simulation.ts';
+import type { BuildingGeometryData, DecodedTileData, LoadedTile } from './tiles.types.ts';
+import { type MapOrigin, type TileCoordinate, tilePosition, tileSpan, worldPositionFromLngLat } from './utils.ts';
 
 interface RenderedTile extends TileCoordinate {
   key: string;
@@ -41,8 +42,12 @@ export const WORLD_STYLES = {
     floors: {
       baseColor: '#aeb99a',
       layerColors: {
-        grass: '#668c52', parks: '#87a968', water: '#5791ad',
-        streets: '#777b78', paths: '#c5b58f', bridges: '#66696b',
+        grass: '#668c52',
+        parks: '#87a968',
+        water: '#5791ad',
+        streets: '#777b78',
+        paths: '#c5b58f',
+        bridges: '#66696b',
       },
     },
     buildings: { baseColor: [0.83, 0.76, 0.66], heightShade: [0.18, 0.15, 0.12], tintHeight: 15 },
@@ -57,8 +62,12 @@ export const WORLD_STYLES = {
     floors: {
       baseColor: '#354047',
       layerColors: {
-        grass: '#48614f', parks: '#587653', water: '#315d78',
-        streets: '#596168', paths: '#80765f', bridges: '#72777a',
+        grass: '#48614f',
+        parks: '#587653',
+        water: '#315d78',
+        streets: '#596168',
+        paths: '#80765f',
+        bridges: '#72777a',
       },
     },
     buildings: { baseColor: [0.58, 0.64, 0.68], heightShade: [0.20, 0.23, 0.25], tintHeight: 20 },
@@ -73,8 +82,12 @@ export const WORLD_STYLES = {
     floors: {
       baseColor: '#d4c6a5',
       layerColors: {
-        grass: '#9ca477', parks: '#b3ad78', water: '#83a6a3',
-        streets: '#a59b88', paths: '#c9ad7c', bridges: '#918b7e',
+        grass: '#9ca477',
+        parks: '#b3ad78',
+        water: '#83a6a3',
+        streets: '#a59b88',
+        paths: '#c9ad7c',
+        bridges: '#918b7e',
       },
     },
     buildings: { baseColor: [0.87, 0.79, 0.63], heightShade: [0.20, 0.17, 0.12], tintHeight: 18 },
@@ -106,6 +119,7 @@ export class World {
     vertexColors: true,
     flatShading: true,
   });
+
   private readonly hoverRaycaster = new THREE.Raycaster();
   private readonly hoverPointer = new THREE.Vector2();
   private readonly hoverColor = new THREE.Color();

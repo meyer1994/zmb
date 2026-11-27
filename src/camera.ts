@@ -1,6 +1,6 @@
+import type { PerspectiveCamera } from 'three';
 import { Vector3 } from 'three';
 import { MapControls } from 'three/addons/controls/MapControls.js';
-import type { PerspectiveCamera } from 'three';
 import { TypedEmitter } from 'tiny-typed-emitter';
 
 export const DEFAULT_CAMERA_DISTANCE = 200;
