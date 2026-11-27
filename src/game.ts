@@ -12,7 +12,7 @@ const cities = {
 };
 type CityKey = keyof typeof cities;
 
-/** Application lifecycle and event wiring for camera, tile loader, and renderer. */
+/** Application lifecycle and event wiring for camera, tiles, simulation, and renderer. */
 export class Game {
   private readonly root: HTMLElement;
   private world!: World;
@@ -50,6 +50,10 @@ export class Game {
     this.camera.on('update', (c) => this.world.updateCamera(c));
     this.camera.on('update:xyz', ({ x, y, z }) => this.tiles.load(x, y, z));
     this.camera.on('update:lnglat', (coordinates) => this.updateCoordinateReadout(coordinates));
+    this.tiles.on('tile:ready', (tile) => {
+      this.world.addTile(tile);
+      this.simulation.addTile(tile);
+    });
 
     this.bindSimulationSpeedControls();
 
@@ -81,10 +85,8 @@ export class Game {
       const dt = Math.min(this.timer.getDelta(), 0.05);
       this.inputs.update(dt);
       this.camera.update(dt);
-      const visibleTiles = this.tiles.getRenderableTiles(this.camera);
-      this.simulation.setTiles(visibleTiles);
       this.simulation.tick(dt);
-      this.world.render(visibleTiles);
+      this.world.render();
     });
   }
 
@@ -101,7 +103,7 @@ export class Game {
     buttons.forEach((button) => {
       button.addEventListener('click', () => {
         const speed = Number(button.dataset.simulationSpeed);
-        if (![1, 2, 4, 8].includes(speed)) return;
+        if (![1, 2, 4, 8, 16].includes(speed)) return;
         this.simulation.setSpeed(speed as SimulationSpeed);
         buttons.forEach((option) => {
           const active = option === button;

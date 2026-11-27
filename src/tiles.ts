@@ -1,7 +1,6 @@
 import earcut, { flatten as flattenRings } from 'earcut';
 import { LRUCache } from 'lru-cache';
-import * as THREE from 'three';
-import { WORLD_SIZE, type CameraController } from './camera.ts';
+import { TypedEmitter } from 'tiny-typed-emitter';
 import simplify from 'simplify-js';
 import { VectorTile } from '@mapbox/vector-tile';
 import type { VectorTileFeature, VectorTileLayer } from '@mapbox/vector-tile';
@@ -11,12 +10,17 @@ export interface TileCoordinate { x: number; y: number; z: number }
 export interface FloorGeometryData { polygons: Float32Array[][] }
 export interface MeshGeometryData { positions: Float32Array; colors: Float32Array; indices: Uint32Array }
 export interface BuildingGeometryData extends MeshGeometryData {
+  normals: Float32Array;
+  bounds: { center: [number, number, number]; radius: number };
   vertexRanges: Uint32Array;
   faceRanges: Uint32Array;
   footprints: Float32Array[][];
 }
+export interface WalkabilityMask { resolution: number; blocked: Uint8Array }
 export interface DecodedTileData {
   buildings: BuildingGeometryData;
+  floorImage: ImageBitmap;
+  walkability: WalkabilityMask;
   bridges: FloorGeometryData;
   streets: FloorGeometryData;
   paths: FloorGeometryData;
@@ -25,6 +29,8 @@ export interface DecodedTileData {
   water: FloorGeometryData;
 }
 export interface LoadedTile extends TileCoordinate { key: string; data: DecodedTileData }
+export interface TilesEvents { 'tile:ready': (tile: LoadedTile) => void }
+interface TileDecodeResponse { id: number; data?: DecodedTileData; error?: string }
 
 const EARTH_CIRCUMFERENCE = 40075016.68557849;
 const WORLD_SCALE = 0.05;
@@ -110,6 +116,179 @@ function addPolygonLayer(
 
 function floorData(accumulator: FloorAccumulator): FloorGeometryData {
   return { polygons: accumulator.polygons.map((polygon) => polygon.map((ring) => new Float32Array(ring))) };
+}
+
+const WALKABILITY_RESOLUTION = 256;
+const FLOOR_BASE_COLOR = '#aeb99a';
+const FLOOR_COLORS = {
+  grass: '#668c52',
+  parks: '#87a968',
+  water: '#5791ad',
+  streets: '#777b78',
+  paths: '#c5b58f',
+  bridges: '#66696b',
+} as const;
+
+function pointInRing(x: number, y: number, ring: Float32Array): boolean {
+  let inside = false;
+  const count = ring.length / 2;
+  for (let i = 0, j = count - 1; i < count; j = i, i += 1) {
+    const xi = ring[i * 2];
+    const yi = ring[i * 2 + 1];
+    const xj = ring[j * 2];
+    const yj = ring[j * 2 + 1];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+function makeWalkabilityMask(polygons: Float32Array[][], tileSpan: number): WalkabilityMask {
+  const resolution = WALKABILITY_RESOLUTION;
+  const cellSize = tileSpan / resolution;
+  const blocked = new Uint8Array(Math.ceil((resolution * resolution) / 8));
+  const markBlocked = (x: number, y: number): void => {
+    if (x < 0 || y < 0 || x >= resolution || y >= resolution) return;
+    const index = y * resolution + x;
+    blocked[index >>> 3] |= 1 << (index & 7);
+  };
+
+  for (const rings of polygons) {
+    const outer = rings[0];
+    if (!outer || outer.length < 6) continue;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i + 1 < outer.length; i += 2) {
+      minX = Math.min(minX, outer[i]);
+      maxX = Math.max(maxX, outer[i]);
+      minY = Math.min(minY, outer[i + 1]);
+      maxY = Math.max(maxY, outer[i + 1]);
+    }
+    const minCellX = Math.max(0, Math.floor(minX / cellSize));
+    const maxCellX = Math.min(resolution - 1, Math.floor(maxX / cellSize));
+    const minCellY = Math.max(0, Math.floor(minY / cellSize));
+    const maxCellY = Math.min(resolution - 1, Math.floor(maxY / cellSize));
+    for (let y = minCellY; y <= maxCellY; y += 1) {
+      for (let x = minCellX; x <= maxCellX; x += 1) {
+        const centerX = (x + 0.5) * cellSize;
+        const centerY = (y + 0.5) * cellSize;
+        if (!pointInRing(centerX, centerY, outer)) continue;
+        let inHole = false;
+        for (let i = 1; i < rings.length; i += 1) {
+          if (pointInRing(centerX, centerY, rings[i])) {
+            inHole = true;
+            break;
+          }
+        }
+        if (!inHole) markBlocked(x, y);
+      }
+    }
+
+    // Mark polygon boundaries too, so narrow footprints cannot disappear between cell centers.
+    for (const ring of rings) {
+      const points = ring.length / 2;
+      for (let i = 0; i < points; i += 1) {
+        const next = (i + 1) % points;
+        const ax = ring[i * 2];
+        const ay = ring[i * 2 + 1];
+        const bx = ring[next * 2];
+        const by = ring[next * 2 + 1];
+        const segments = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / (cellSize * 0.5)));
+        for (let segment = 0; segment <= segments; segment += 1) {
+          const t = segment / segments;
+          markBlocked(Math.floor((ax + (bx - ax) * t) / cellSize), Math.floor((ay + (by - ay) * t) / cellSize));
+        }
+      }
+    }
+  }
+  return { resolution, blocked };
+}
+
+async function makeFloorImage(data: Pick<DecodedTileData, 'grass' | 'parks' | 'water' | 'streets' | 'paths' | 'bridges'>, span: number): Promise<ImageBitmap> {
+  const resolution = 512;
+  const canvas = new OffscreenCanvas(resolution, resolution);
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Could not create tile floor canvas in worker');
+  context.fillStyle = FLOOR_BASE_COLOR;
+  context.fillRect(0, 0, resolution, resolution);
+  for (const layer of ['grass', 'parks', 'water', 'streets', 'paths', 'bridges'] as const) {
+    context.fillStyle = FLOOR_COLORS[layer];
+    for (const polygon of data[layer].polygons) {
+      context.beginPath();
+      for (const ring of polygon) {
+        if (ring.length < 6) continue;
+        context.moveTo((ring[0] / span) * resolution, (ring[1] / span) * resolution);
+        for (let index = 2; index < ring.length; index += 2) {
+          context.lineTo((ring[index] / span) * resolution, (ring[index + 1] / span) * resolution);
+        }
+        context.closePath();
+      }
+      context.fill('evenodd');
+    }
+  }
+  return createImageBitmap(canvas, { imageOrientation: 'flipY' });
+}
+
+function computeVertexNormals(positions: Float32Array, indices: Uint32Array): Float32Array {
+  const normals = new Float32Array(positions.length);
+  for (let i = 0; i + 2 < indices.length; i += 3) {
+    const a = indices[i] * 3;
+    const b = indices[i + 1] * 3;
+    const c = indices[i + 2] * 3;
+    const abX = positions[b] - positions[a];
+    const abY = positions[b + 1] - positions[a + 1];
+    const abZ = positions[b + 2] - positions[a + 2];
+    const acX = positions[c] - positions[a];
+    const acY = positions[c + 1] - positions[a + 1];
+    const acZ = positions[c + 2] - positions[a + 2];
+    const nx = abY * acZ - abZ * acY;
+    const ny = abZ * acX - abX * acZ;
+    const nz = abX * acY - abY * acX;
+    normals[a] += nx;
+    normals[a + 1] += ny;
+    normals[a + 2] += nz;
+    normals[b] += nx;
+    normals[b + 1] += ny;
+    normals[b + 2] += nz;
+    normals[c] += nx;
+    normals[c + 1] += ny;
+    normals[c + 2] += nz;
+  }
+  for (let i = 0; i < normals.length; i += 3) {
+    const length = Math.hypot(normals[i], normals[i + 1], normals[i + 2]) || 1;
+    normals[i] /= length;
+    normals[i + 1] /= length;
+    normals[i + 2] /= length;
+  }
+  return normals;
+}
+
+function computeBounds(positions: Float32Array): { center: [number, number, number]; radius: number } {
+  if (!positions.length) return { center: [0, 0, 0], radius: 0 };
+  const min: [number, number, number] = [Infinity, Infinity, Infinity];
+  const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < positions.length; i += 3) {
+    min[0] = Math.min(min[0], positions[i]);
+    min[1] = Math.min(min[1], positions[i + 1]);
+    min[2] = Math.min(min[2], positions[i + 2]);
+    max[0] = Math.max(max[0], positions[i]);
+    max[1] = Math.max(max[1], positions[i + 1]);
+    max[2] = Math.max(max[2], positions[i + 2]);
+  }
+  const center: [number, number, number] = [
+    (min[0] + max[0]) / 2,
+    (min[1] + max[1]) / 2,
+    (min[2] + max[2]) / 2,
+  ];
+  let radiusSquared = 0;
+  for (let i = 0; i < positions.length; i += 3) {
+    const dx = positions[i] - center[0];
+    const dy = positions[i + 1] - center[1];
+    const dz = positions[i + 2] - center[2];
+    radiusSquared = Math.max(radiusSquared, dx * dx + dy * dy + dz * dz);
+  }
+  return { center, radius: Math.sqrt(radiusSquared) };
 }
 
 function appendIndexedFace(accumulator: BuildingAccumulator, a: number, b: number, c: number, desiredNormal: Point3): void {
@@ -259,7 +438,7 @@ function transportationWidthMeters(properties: VectorTileFeature['properties'], 
 
 /** Decodes vector tile bytes into render-ready geometry. */
 export class TileDecoder {
-  decode(bytes: ArrayBuffer, tile: TileCoordinate): DecodedTileData {
+  async decode(bytes: ArrayBuffer, tile: TileCoordinate): Promise<DecodedTileData> {
     const vectorTile = new VectorTile(new PbfReader(new Uint8Array(bytes)));
     const tileCount = 2 ** tile.z;
     const normalizedTileY = (tile.y + 0.5) / tileCount;
@@ -271,14 +450,23 @@ export class TileDecoder {
       metersToWorldScale: WORLD_SCALE / Math.cos(latitude),
     };
     const transportation = this.processTransportation(vectorTile.layers.transportation, context);
-    return {
-      buildings: this.processBuildings(vectorTile.layers.building, context),
+    const buildings = this.processBuildings(vectorTile.layers.building, context);
+    const water = this.processWater(vectorTile.layers.water, context);
+    const grass = this.processGrass(vectorTile.layers.landcover, vectorTile.layers.landuse, context);
+    const parks = this.processParks(vectorTile.layers.landcover, vectorTile.layers.landuse, vectorTile.layers.park, context);
+    const floor = {
       bridges: transportation.bridges,
       streets: transportation.streets,
       paths: transportation.paths,
-      water: this.processWater(vectorTile.layers.water, context),
-      grass: this.processGrass(vectorTile.layers.landcover, vectorTile.layers.landuse, context),
-      parks: this.processParks(vectorTile.layers.landcover, vectorTile.layers.landuse, vectorTile.layers.park, context),
+      water,
+      grass,
+      parks,
+    };
+    return {
+      ...floor,
+      buildings,
+      floorImage: await makeFloorImage(floor, context.tileSpan),
+      walkability: makeWalkabilityMask([...buildings.footprints, ...water.polygons], context.tileSpan),
     };
   }
 
@@ -313,10 +501,14 @@ export class TileDecoder {
         });
       }
     }
+    const positions = new Float32Array(accumulator.positions);
+    const indices = new Uint32Array(accumulator.indices);
     return {
-      positions: new Float32Array(accumulator.positions),
+      positions,
       colors: new Float32Array(accumulator.colors),
-      indices: new Uint32Array(accumulator.indices),
+      indices,
+      normals: computeVertexNormals(positions, indices),
+      bounds: computeBounds(positions),
       vertexRanges: new Uint32Array(vertexRanges),
       faceRanges: new Uint32Array(faceRanges),
       footprints,
@@ -385,19 +577,22 @@ export class TileDecoder {
   }
 }
 
-const TILE_STREAM_CONFIG = { maxConcurrentDownloads: 6, maxCacheSize: 1024, minBuildingZoom: 13, maxBuildingZoom: 14, tileBufferRadius: 3 };
+const TILE_STREAM_CONFIG = { maxConcurrentDownloads: 6, maxCacheSize: 1024, maxCacheBytes: 512 * 1024 * 1024, minBuildingZoom: 13, maxBuildingZoom: 14, tileBufferRadius: 3 };
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 
-/** Streams decoded tiles into an LRU cache and selects cached tiles for the camera viewport. */
-export class Tiles {
-  private readonly decoder = new TileDecoder();
+/** Streams tiles through a decode worker and emits each cached tile as it becomes ready. */
+export class Tiles extends TypedEmitter<TilesEvents> {
+  private readonly worker: Worker;
+  private nextDecodeId = 1;
+  private readonly decodeRequests = new Map<number, {
+    resolve: (data: DecodedTileData) => void;
+    reject: (error: Error) => void;
+  }>();
   private readonly cache: LRUCache<string, LoadedTile>;
   private readonly inflight = new Set<string>();
   private readonly queuedKeys = new Set<string>();
   private readonly queue: TileCoordinate[] = [];
-  private readonly viewportRaycaster = new THREE.Raycaster();
-  private readonly viewportNdc = new THREE.Vector2();
-  private readonly viewportPoint = new THREE.Vector3();
+  private workerError: Error | null = null;
   private activeDownloads = 0;
   private tileTemplate = '';
   private sourceZoom = TILE_STREAM_CONFIG.maxBuildingZoom;
@@ -408,57 +603,21 @@ export class Tiles {
   private centerTile: TileCoordinate = { x: 8192, y: 8192, z: 14 };
 
   constructor() {
-    this.cache = new LRUCache<string, LoadedTile>({ max: TILE_STREAM_CONFIG.maxCacheSize });
+    super();
+    this.cache = new LRUCache<string, LoadedTile>({
+      max: TILE_STREAM_CONFIG.maxCacheSize,
+      maxSize: TILE_STREAM_CONFIG.maxCacheBytes,
+      sizeCalculation: (tile) => this.estimateTileBytes(tile),
+    });
+    this.worker = new Worker(new URL('./tiles.worker.ts', import.meta.url), { type: 'module' });
+    this.worker.addEventListener('message', this.handleDecodeResult);
+    this.worker.addEventListener('error', this.handleWorkerError);
   }
 
   /** Load a fixed tile buffer around the supplied XYZ center, clamping zoom to the source range. */
   load(x: number, y: number, z: number): void {
     this.setCenterTile(x, y, z);
     this.updateWantedTiles();
-  }
-
-  /** Return cached tiles whose geographic bounds intersect the camera's ground viewport. */
-  getRenderableTiles(camera: CameraController): LoadedTile[] {
-    const bounds = this.getViewportBounds(camera);
-    const visible: LoadedTile[] = [];
-    for (const [key, tile] of [...this.cache.entries()]) {
-      const count = 2 ** tile.z;
-      const minX = tile.x / count;
-      const maxX = (tile.x + 1) / count;
-      const minY = tile.y / count;
-      const maxY = (tile.y + 1) / count;
-      if (maxX < bounds.minX || minX > bounds.maxX || maxY < bounds.minY || minY > bounds.maxY) continue;
-      const recent = this.cache.get(key);
-      if (recent) visible.push(recent);
-    }
-    return visible;
-  }
-
-  private getViewportBounds(camera: CameraController): { minX: number; minY: number; maxX: number; maxY: number } {
-    camera.camera.updateMatrixWorld(true);
-    const center = camera.renderedWorldCenter;
-    const maxDistance = camera.tileSpan(camera.tileZoomLevel) * (TILE_STREAM_CONFIG.tileBufferRadius + 1);
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const [x, y] of [[-1, -1], [-1, 1], [1, -1], [1, 1]] as const) {
-      this.viewportNdc.set(x, y);
-      this.viewportRaycaster.setFromCamera(this.viewportNdc, camera.camera);
-      const ray = this.viewportRaycaster.ray;
-      const distanceToGround = Math.abs(ray.direction.y) > 1e-6 ? -ray.origin.y / ray.direction.y : Infinity;
-      const distance = Number.isFinite(distanceToGround) && distanceToGround > 0
-        ? Math.min(distanceToGround, maxDistance)
-        : maxDistance;
-      this.viewportPoint.copy(ray.origin).addScaledVector(ray.direction, distance);
-      const worldX = center.x + this.viewportPoint.x / WORLD_SIZE;
-      const worldY = center.y + this.viewportPoint.z / WORLD_SIZE;
-      minX = Math.min(minX, worldX);
-      minY = Math.min(minY, worldY);
-      maxX = Math.max(maxX, worldX);
-      maxY = Math.max(maxY, worldY);
-    }
-    return { minX, minY, maxX, maxY };
   }
 
   async initialize(): Promise<number> {
@@ -481,6 +640,17 @@ export class Tiles {
     this.lastStreamKey = '';
     this.updateWantedTiles(true);
     return this.sourceMaxZoom;
+  }
+
+  private estimateTileBytes(tile: LoadedTile): number {
+    const measure = (value: unknown): number => {
+      if (value instanceof ImageBitmap) return value.width * value.height * 4;
+      if (ArrayBuffer.isView(value)) return value.byteLength;
+      if (Array.isArray(value)) return value.reduce((sum, item) => sum + measure(item), 0);
+      if (value && typeof value === 'object') return Object.values(value).reduce((sum, item) => sum + measure(item), 0);
+      return 0;
+    };
+    return Math.max(1, measure(tile.data));
   }
 
   private tileKey(tile: TileCoordinate): string { return `${tile.z}/${tile.x}/${tile.y}`; }
@@ -512,12 +682,46 @@ export class Tiles {
       Math.hypot(a.x - center.x, a.y - center.y) - Math.hypot(b.x - center.x, b.y - center.y));
     for (const tile of nearestFirst) {
       const key = this.tileKey(tile);
-      if (this.cache.get(key) || this.inflight.has(key) || this.queuedKeys.has(key)) continue;
+      const cached = this.cache.get(key);
+      if (cached) {
+        this.emit('tile:ready', cached);
+        continue;
+      }
+      if (this.inflight.has(key) || this.queuedKeys.has(key)) continue;
       this.queue.push(tile);
       this.queuedKeys.add(key);
     }
     this.pumpQueue();
   }
+
+  private decodeInWorker(bytes: ArrayBuffer, tile: TileCoordinate): Promise<DecodedTileData> {
+    if (this.workerError) return Promise.reject(this.workerError);
+    const id = this.nextDecodeId++;
+    return new Promise<DecodedTileData>((resolve, reject) => {
+      this.decodeRequests.set(id, { resolve, reject });
+      try {
+        this.worker.postMessage({ id, tile, bytes }, [bytes]);
+      } catch (cause) {
+        this.decodeRequests.delete(id);
+        reject(cause instanceof Error ? cause : new Error(String(cause)));
+      }
+    });
+  }
+
+  private readonly handleDecodeResult = (event: MessageEvent<TileDecodeResponse>): void => {
+    const request = this.decodeRequests.get(event.data.id);
+    if (!request) return;
+    this.decodeRequests.delete(event.data.id);
+    if (event.data.error) request.reject(new Error(event.data.error));
+    else if (event.data.data) request.resolve(event.data.data);
+    else request.reject(new Error('Tile worker returned an empty result'));
+  };
+
+  private readonly handleWorkerError = (event: ErrorEvent): void => {
+    this.workerError = new Error(event.message || 'Tile decoding worker failed');
+    for (const request of this.decodeRequests.values()) request.reject(this.workerError);
+    this.decodeRequests.clear();
+  };
 
   private async download(tile: TileCoordinate): Promise<ArrayBuffer> {
     const count = 2 ** tile.z;
@@ -550,9 +754,11 @@ export class Tiles {
     const key = this.tileKey(tile);
     const bytes = await this.download(tile);
     if (!this.desiredKeys.has(key)) return;
-    const loaded: LoadedTile = { ...tile, key, data: this.decoder.decode(bytes, tile) };
+    const data = await this.decodeInWorker(bytes, tile);
     if (!this.desiredKeys.has(key)) return;
+    const loaded: LoadedTile = { ...tile, key, data };
     this.cache.set(key, loaded);
+    this.emit('tile:ready', loaded);
   }
 
   private setCenterTile(x: number, y: number, requestedZoom: number): void {
@@ -561,13 +767,16 @@ export class Tiles {
     const zoom = clamp(inputZoom, minZoom, this.sourceMaxZoom);
     const scale = 2 ** (inputZoom - zoom);
     const count = 2 ** zoom;
-    this.sourceZoom = zoom;
-    this.centerTile = {
+    const nextCenter = {
       x: scale >= 1 ? Math.floor(x / scale) : Math.floor((x + 0.5) / scale),
       y: clamp(scale >= 1 ? Math.floor(y / scale) : Math.floor((y + 0.5) / scale), 0, count - 1),
       z: zoom,
     };
-    this.lastStreamKey = '';
+    if (nextCenter.x !== this.centerTile.x || nextCenter.y !== this.centerTile.y || nextCenter.z !== this.sourceZoom) {
+      this.lastStreamKey = '';
+    }
+    this.sourceZoom = zoom;
+    this.centerTile = nextCenter;
   }
 
 }

@@ -22,13 +22,13 @@ pnpm preview
 - Use WASD or arrow keys to move the camera target.
 - Press `+` / `-` to zoom and `R` to reset the camera orientation and distance.
 - Use the city buttons to jump to San Francisco, Lisbon, or Tokyo.
-- Choose a simulation speed of 1×, 2×, 4×, or 8×.
+- Choose a simulation speed of 1×, 2×, 4×, 8×, or 16×.
 
 ## Notes
 
 - Vector tile metadata and building geometry come from [OpenFreeMap](https://openfreemap.org/) and [OpenStreetMap](https://www.openstreetmap.org/copyright).
-- `src/inputs.ts` binds to the Game root and emits typed `input:*` pointer/keyboard events. `src/camera.ts` manages damped camera state and emits typed `update:xyz`, `update:lnglat`, and `update` events. `Tiles` in `src/tiles.ts` accepts unwrapped XYZ centers, streams into a 1024-item LRU cache, and returns cached tiles intersecting the camera viewport. Each frame, `World` renders that selection and `Simulation` synchronizes its building collision index to it; no tile removal/view events are needed. `src/game.ts` wires the classes and owns the render loop; `src/main.ts` creates `Game('#world')` and calls `init()` then `start()`.
+- `src/inputs.ts` binds to the Game root and emits typed `input:*` pointer/keyboard events. `src/camera.ts` manages damped camera state and emits typed `update:xyz`, `update:lnglat`, and `update` events. `Tiles` in `src/tiles.ts` accepts unwrapped XYZ centers, streams into a 1024-item, 512 MiB-bounded LRU cache; a worker decodes geometry, computes walkability masks, and rasterizes floor textures. As each tile becomes ready, `World` caches its mesh and lets Three.js frustum-cull it, while `Simulation` caches its walkability mask. No tile removal/view events are needed. `src/game.ts` wires the classes and owns the render loop; `src/main.ts` creates `Game('#world')` and calls `init()` then `start()`.
 - Tile coordinates use the normalized Web Mercator world convention: `floor(worldX * 2^z)`, `floor(worldY * 2^z)`. X is kept unwrapped for continuous panning and normalized for tile requests; Y is clamped to the valid world range.
 - Tile detail drops from the source maximum to z13 when zoomed out; z13 is the coarsest building level in this source. Tile decoding simplifies rings with `simplify-js`; floor colors are rasterized into per-tile textures.
 - Buildings are extruded from their vector-tile polygon footprints, including interior rings, with vertical heights exaggerated 3× for legibility. Streets and paths are painted onto the floor texture with separate colors, and bridges use a darker road color.
-- The simulation renders 1,000 instanced dots that avoid buildings and water. Call `Simulation.start()` once, then `Simulation.tick(dt)` for each step; `startTime`, `stepCount`, and `elapsedSeconds` expose its timing. Building and water polygons from rendered tiles are spatially indexed as impassable areas.
+- The simulation renders 1,000 instanced dots that avoid buildings and water. Call `Simulation.start()` once, then `Simulation.tick(dt)` for each step; `startTime`, `stepCount`, and `elapsedSeconds` expose its timing. Building and water polygons are rasterized into compact walkability masks in the tile worker; movement checks those masks instead of running polygon tests each step.

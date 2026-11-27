@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { CameraController, TileCoordinate } from './camera.ts';
+import { LRUCache } from 'lru-cache';
+import { WORLD_SIZE, type CameraController, type TileCoordinate } from './camera.ts';
 import type { DecodedTileData, LoadedTile } from './tiles.ts';
 
 interface RenderedTile extends TileCoordinate {
@@ -10,15 +11,9 @@ interface RenderedTile extends TileCoordinate {
   buildingFaceRanges: Uint32Array;
 }
 
-const FLOOR_BASE_COLOR = '#aeb99a';
-const GRASS_COLOR = '#668c52';
-const PARK_COLOR = '#87a968';
-const WATER_COLOR = '#5791ad';
-const STREET_COLOR = '#777b78';
-const PATH_COLOR = '#c5b58f';
-const BRIDGE_COLOR = '#66696b';
+const GPU_TILE_CACHE_SIZE = 128;
 
-/** Three.js renderer that synchronizes its tile groups with the current viewport selection. */
+/** Three.js renderer; the WebGL renderer frustum-culls cached tile meshes automatically. */
 export class World {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
@@ -26,7 +21,7 @@ export class World {
   readonly canvas: HTMLCanvasElement;
 
   private readonly tileRoot = new THREE.Group();
-  private readonly tileGroups = new Map<string, RenderedTile>();
+  private readonly tileGroups: LRUCache<string, RenderedTile>;
   private readonly buildingMaterial = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     roughness: 0.92,
@@ -50,6 +45,10 @@ export class World {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.1;
     this.canvas = this.renderer.domElement;
+    this.tileGroups = new LRUCache<string, RenderedTile>({
+      max: GPU_TILE_CACHE_SIZE,
+      dispose: (tile) => this.disposeRenderedTile(tile),
+    });
     root.appendChild(this.canvas);
 
     this.scene.add(new THREE.HemisphereLight('#fff8e8', '#718064', 2));
@@ -74,46 +73,29 @@ export class World {
     this.renderer.setSize(width, height);
   }
 
-  render(visibleTiles: readonly LoadedTile[]): void {
+  addTile(tile: LoadedTile): void {
+    const cached = this.tileGroups.get(tile.key);
+    if (cached) return;
+    const group = this.makeTileGroup(tile.data, tile.z);
+    this.positionTile(tile, group);
+    const buildingMesh = group.userData.buildingMesh as THREE.Mesh | undefined;
+    if (buildingMesh) buildingMesh.userData.tileKey = tile.key;
+    const rendered: RenderedTile = {
+      x: tile.x,
+      y: tile.y,
+      z: tile.z,
+      key: tile.key,
+      group,
+      buildingMesh: buildingMesh ?? null,
+      buildingVertexRanges: tile.data.buildings.vertexRanges,
+      buildingFaceRanges: tile.data.buildings.faceRanges,
+    };
+    this.tileGroups.set(tile.key, rendered);
+    this.tileRoot.add(group);
+  }
+
+  render(): void {
     const camera = this.cameraController;
-    if (camera) {
-      const visibleKeys = new Set(visibleTiles.map((tile) => tile.key));
-      const activeZoom = camera.tileZoomLevel;
-      const hasActiveZoomTiles = visibleTiles.some((tile) => tile.z === activeZoom);
-      const hasFallbackTiles = visibleTiles.some((tile) => tile.z !== activeZoom);
-
-      for (const tile of visibleTiles) {
-        let rendered = this.tileGroups.get(tile.key);
-        if (!rendered) {
-          const group = this.makeTileGroup(tile.data, tile.z);
-          const buildingMesh = group.userData.buildingMesh as THREE.Mesh | undefined;
-          if (buildingMesh) buildingMesh.userData.tileKey = tile.key;
-          rendered = {
-            ...tile,
-            group,
-            buildingMesh: buildingMesh ?? null,
-            buildingVertexRanges: tile.data.buildings.vertexRanges,
-            buildingFaceRanges: tile.data.buildings.faceRanges,
-          };
-          this.tileGroups.set(tile.key, rendered);
-          this.tileRoot.add(group);
-        }
-        rendered.group.position.copy(camera.tilePosition(tile));
-        rendered.group.visible = true;
-        if (rendered.buildingMesh) rendered.buildingMesh.visible = tile.z === activeZoom || !hasActiveZoomTiles;
-        const ground = rendered.group.userData.ground as THREE.Mesh | undefined;
-        if (ground) ground.position.y = tile.z === activeZoom && hasFallbackTiles ? -0.018 : -0.02;
-      }
-
-      for (const [key, tile] of this.tileGroups) {
-        if (visibleKeys.has(key)) continue;
-        if (this.hoveredBuilding?.tileKey === key) this.clearBuildingHover();
-        this.tileRoot.remove(tile.group);
-        this.disposeTile(tile.group);
-        this.tileGroups.delete(key);
-      }
-    }
-
     if (this.scene.fog instanceof THREE.Fog && camera) {
       this.scene.fog.near = camera.cameraDistance * 5;
       this.scene.fog.far = camera.cameraDistance * 24;
@@ -121,53 +103,38 @@ export class World {
     this.renderer.render(this.scene, this.camera);
   }
 
+  private disposeRenderedTile(tile: RenderedTile): void {
+    if (this.hoveredBuilding?.tileKey === tile.key) {
+      this.hoveredBuilding = null;
+      this.canvas.classList.remove('is-building-hovered');
+    }
+    this.tileRoot.remove(tile.group);
+    this.disposeTile(tile.group);
+  }
+
   private updateTilePositions(): void {
+    for (const tile of this.tileGroups.values()) this.positionTile(tile, tile.group);
+  }
+
+  private positionTile(tile: TileCoordinate, group: THREE.Group): void {
     const camera = this.cameraController;
     if (!camera) return;
-    for (const tile of this.tileGroups.values()) tile.group.position.copy(camera.tilePosition(tile));
+    const center = camera.renderedWorldCenter;
+    const count = 2 ** tile.z;
+    group.position.set(
+      (tile.x / count - center.x) * WORLD_SIZE,
+      0,
+      (tile.y / count - center.y) * WORLD_SIZE,
+    );
   }
 
-  private makeFloorTexture(data: DecodedTileData, span: number): THREE.CanvasTexture {
-    const resolution = 512;
-    const canvas = document.createElement('canvas');
-    canvas.width = resolution;
-    canvas.height = resolution;
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('Could not create tile floor canvas');
-    context.fillStyle = FLOOR_BASE_COLOR;
-    context.fillRect(0, 0, resolution, resolution);
-    this.paintPolygons(context, data.grass, span, resolution, GRASS_COLOR);
-    this.paintPolygons(context, data.parks, span, resolution, PARK_COLOR);
-    this.paintPolygons(context, data.water, span, resolution, WATER_COLOR);
-    this.paintPolygons(context, data.streets, span, resolution, STREET_COLOR);
-    this.paintPolygons(context, data.paths, span, resolution, PATH_COLOR);
-    this.paintPolygons(context, data.bridges, span, resolution, BRIDGE_COLOR);
-    const texture = new THREE.CanvasTexture(canvas);
+  private makeFloorTexture(image: ImageBitmap): THREE.Texture {
+    const texture = new THREE.Texture(image);
     texture.colorSpace = THREE.SRGBColorSpace;
+    texture.flipY = false;
+    texture.needsUpdate = true;
     texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     return texture;
-  }
-
-  private paintPolygons(
-    context: CanvasRenderingContext2D,
-    data: DecodedTileData['grass'],
-    span: number,
-    resolution: number,
-    color: string,
-  ): void {
-    context.fillStyle = color;
-    for (const polygon of data.polygons) {
-      context.beginPath();
-      for (const ring of polygon) {
-        if (ring.length < 6) continue;
-        context.moveTo((ring[0] / span) * resolution, (ring[1] / span) * resolution);
-        for (let index = 2; index < ring.length; index += 2) {
-          context.lineTo((ring[index] / span) * resolution, (ring[index + 1] / span) * resolution);
-        }
-        context.closePath();
-      }
-      context.fill('evenodd');
-    }
   }
 
   private makeTileGroup(decoded: DecodedTileData, zoom: number): THREE.Group {
@@ -176,7 +143,7 @@ export class World {
     const span = camera.tileSpan(zoom);
     const groundGeometry = new THREE.PlaneGeometry(span * 0.998, span * 0.998);
     groundGeometry.rotateX(-Math.PI / 2);
-    const groundMaterial = new THREE.MeshStandardMaterial({ map: this.makeFloorTexture(decoded, span), roughness: 1 });
+    const groundMaterial = new THREE.MeshStandardMaterial({ map: this.makeFloorTexture(decoded.floorImage), roughness: 1 });
     const ground = new THREE.Mesh(groundGeometry, groundMaterial);
     ground.position.set(span / 2, -0.02, span / 2);
     ground.userData.ownsMaterial = true;
@@ -187,9 +154,12 @@ export class World {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(decoded.buildings.positions, 3));
       geometry.setAttribute('color', new THREE.BufferAttribute(decoded.buildings.colors, 3));
+      geometry.setAttribute('normal', new THREE.BufferAttribute(decoded.buildings.normals, 3));
       geometry.setIndex(new THREE.BufferAttribute(decoded.buildings.indices, 1));
-      geometry.computeVertexNormals();
-      geometry.computeBoundingSphere();
+      geometry.boundingSphere = new THREE.Sphere(
+        new THREE.Vector3(...decoded.buildings.bounds.center),
+        decoded.buildings.bounds.radius,
+      );
       const buildings = new THREE.Mesh(geometry, this.buildingMaterial);
       group.userData.buildingMesh = buildings;
       group.add(buildings);

@@ -1,25 +1,18 @@
 import * as THREE from 'three';
+import { LRUCache } from 'lru-cache';
 import { WORLD_SIZE, type WorldCoordinate } from './camera.ts';
-import type { LoadedTile } from './tiles.ts';
+import type { LoadedTile, WalkabilityMask } from './tiles.ts';
 
 const DEFAULT_DOT_COUNT = 1000;
-const COLLISION_CELL_SIZE = 24;
 const DOT_RADIUS = 0.22;
 const DOT_SPEED_MIN = 0.3;
 const DOT_SPEED_MAX = 0.75;
 const WANDER_RADIUS = 220;
 const MAX_SIMULATION_STEP = 0.05;
-export type SimulationSpeed = 1 | 2 | 4 | 8;
+export type SimulationSpeed = 1 | 2 | 4 | 8 | 16;
 
-interface CollisionObstacle {
-  rings: Float32Array[];
-  minX: number;
-  maxX: number;
-  minZ: number;
-  maxZ: number;
-  cells: string[];
-}
 interface Point { x: number; z: number }
+interface WalkabilityTile { key: string; x: number; y: number; z: number; mask: WalkabilityMask }
 
 /** 1,000 wandering ground dots that avoid streamed building footprints and water. */
 export class Simulation {
@@ -32,10 +25,7 @@ export class Simulation {
   private readonly headings: Float32Array;
   private readonly speeds: Float32Array;
   private readonly turnTimers: Float32Array;
-  private readonly obstacles = new Map<number, CollisionObstacle>();
-  private readonly obstaclesByTile = new Map<string, number[]>();
-  private readonly spatialGrid = new Map<string, Set<number>>();
-  private nextObstacleId = 1;
+  private readonly walkabilityTiles = new LRUCache<string, WalkabilityTile>({ max: 1024 });
   private startedAt: number | null = null;
   private completedSteps = 0;
   private elapsedSimulationSeconds = 0;
@@ -45,7 +35,7 @@ export class Simulation {
 
   constructor(
     private readonly scene: THREE.Scene,
-    private readonly camera: { renderedWorldCenter: Readonly<WorldCoordinate> },
+    private readonly camera: { renderedWorldCenter: Readonly<WorldCoordinate>; tileZoomLevel: number },
     count = DEFAULT_DOT_COUNT,
   ) {
     this.count = count;
@@ -113,72 +103,13 @@ export class Simulation {
     this.updateInstances();
   }
 
-  setTiles(tiles: readonly LoadedTile[]): void {
-    const visibleKeys = new Set(tiles.map((tile) => tile.key));
-    let hasNewObstacles = false;
-    for (const tile of tiles) {
-      if (this.obstaclesByTile.has(tile.key)) continue;
-      this.addTile(tile);
-      hasNewObstacles ||= tile.data.buildings.footprints.length > 0 || tile.data.water.polygons.length > 0;
-    }
-    for (const key of [...this.obstaclesByTile.keys()]) {
-      if (!visibleKeys.has(key)) this.removeTile(key);
-    }
-    if (hasNewObstacles) this.relocateInvalidDots();
-  }
-
   addTile(tile: LoadedTile): void {
-    this.removeTile(tile.key);
-    const count = 2 ** tile.z;
-    const originX = (tile.x / count) * WORLD_SIZE;
-    const originZ = (tile.y / count) * WORLD_SIZE;
-    const ids: number[] = [];
-
-    const impassablePolygons = [...tile.data.buildings.footprints, ...tile.data.water.polygons];
-    for (const localRings of impassablePolygons) {
-      if (!localRings.length || localRings[0].length < 6) continue;
-      const rings = localRings.map((localRing) => {
-        const globalRing = new Float32Array(localRing.length);
-        for (let i = 0; i + 1 < localRing.length; i += 2) {
-          globalRing[i] = originX + localRing[i];
-          globalRing[i + 1] = originZ + localRing[i + 1];
-        }
-        return globalRing;
-      });
-      const outer = rings[0];
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minZ = Infinity;
-      let maxZ = -Infinity;
-      for (let i = 0; i + 1 < outer.length; i += 2) {
-        minX = Math.min(minX, outer[i]);
-        maxX = Math.max(maxX, outer[i]);
-        minZ = Math.min(minZ, outer[i + 1]);
-        maxZ = Math.max(maxZ, outer[i + 1]);
-      }
-      const obstacle: CollisionObstacle = { rings, minX, maxX, minZ, maxZ, cells: [] };
-      const id = this.nextObstacleId++;
-      this.obstacles.set(id, obstacle);
-      ids.push(id);
-      this.indexObstacle(id, obstacle);
+    if (this.walkabilityTiles.has(tile.key)) {
+      this.walkabilityTiles.get(tile.key);
+      return;
     }
-    this.obstaclesByTile.set(tile.key, ids);
-  }
-
-  removeTile(key: string): void {
-    const ids = this.obstaclesByTile.get(key);
-    if (!ids) return;
-    for (const id of ids) {
-      const obstacle = this.obstacles.get(id);
-      if (!obstacle) continue;
-      for (const cell of obstacle.cells) {
-        const bucket = this.spatialGrid.get(cell);
-        bucket?.delete(id);
-        if (bucket?.size === 0) this.spatialGrid.delete(cell);
-      }
-      this.obstacles.delete(id);
-    }
-    this.obstaclesByTile.delete(key);
+    this.walkabilityTiles.set(tile.key, { key: tile.key, x: tile.x, y: tile.y, z: tile.z, mask: tile.data.walkability });
+    this.relocateInvalidDots();
   }
 
   private relocateInvalidDots(): void {
@@ -217,23 +148,23 @@ export class Simulation {
   }
 
   private isValidPosition(x: number, z: number): boolean {
-    const candidates = this.spatialGrid.get(this.cellKey(
-      Math.floor(x / COLLISION_CELL_SIZE), Math.floor(z / COLLISION_CELL_SIZE),
-    ));
-    if (!candidates) return true;
-
-    for (const id of candidates) {
-      const obstacle = this.obstacles.get(id);
-      if (!obstacle || x < obstacle.minX || x > obstacle.maxX || z < obstacle.minZ || z > obstacle.maxZ) continue;
-      if (!this.pointInRing(x, z, obstacle.rings[0])) continue;
-      let insideHole = false;
-      for (let i = 1; i < obstacle.rings.length; i += 1) {
-        if (this.pointInRing(x, z, obstacle.rings[i])) {
-          insideHole = true;
-          break;
-        }
-      }
-      if (!insideHole) return false;
+    const worldX = x / WORLD_SIZE;
+    const worldY = z / WORLD_SIZE;
+    const currentZoom = this.camera.tileZoomLevel;
+    const fallbackZoom = currentZoom === 13 ? 14 : 13;
+    for (const zoom of [currentZoom, fallbackZoom]) {
+      const count = 2 ** zoom;
+      const tileX = Math.floor(worldX * count);
+      const tileY = Math.floor(worldY * count);
+      const tile = this.walkabilityTiles.get(`${zoom}/${tileX}/${tileY}`);
+      if (!tile) continue;
+      const localX = worldX * count - tile.x;
+      const localY = worldY * count - tile.y;
+      const resolution = tile.mask.resolution;
+      const cellX = THREE.MathUtils.clamp(Math.floor(localX * resolution), 0, resolution - 1);
+      const cellY = THREE.MathUtils.clamp(Math.floor(localY * resolution), 0, resolution - 1);
+      const index = cellY * resolution + cellX;
+      return (tile.mask.blocked[index >>> 3] & (1 << (index & 7))) === 0;
     }
     return true;
   }
@@ -281,37 +212,6 @@ export class Simulation {
       }
     }
   }
-
-  private indexObstacle(id: number, obstacle: CollisionObstacle): void {
-    const minCellX = Math.floor((obstacle.minX - DOT_RADIUS) / COLLISION_CELL_SIZE);
-    const maxCellX = Math.floor((obstacle.maxX + DOT_RADIUS) / COLLISION_CELL_SIZE);
-    const minCellZ = Math.floor((obstacle.minZ - DOT_RADIUS) / COLLISION_CELL_SIZE);
-    const maxCellZ = Math.floor((obstacle.maxZ + DOT_RADIUS) / COLLISION_CELL_SIZE);
-    for (let x = minCellX; x <= maxCellX; x += 1) {
-      for (let z = minCellZ; z <= maxCellZ; z += 1) {
-        const key = this.cellKey(x, z);
-        const bucket = this.spatialGrid.get(key) ?? new Set<number>();
-        bucket.add(id);
-        this.spatialGrid.set(key, bucket);
-        obstacle.cells.push(key);
-      }
-    }
-  }
-
-  private pointInRing(x: number, z: number, ring: Float32Array): boolean {
-    let inside = false;
-    const count = ring.length / 2;
-    for (let i = 0, j = count - 1; i < count; j = i, i += 1) {
-      const xi = ring[i * 2];
-      const zi = ring[i * 2 + 1];
-      const xj = ring[j * 2];
-      const zj = ring[j * 2 + 1];
-      if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
-    }
-    return inside;
-  }
-
-  private cellKey(x: number, z: number): string { return `${x},${z}`; }
 
   private updateInstances(): void {
     const center = this.camera.renderedWorldCenter;
