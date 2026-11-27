@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { LRUCache } from 'lru-cache';
-import { WORLD_SIZE, type WorldCoordinate } from './camera.ts';
+import type { CameraPosition } from './camera.ts';
+import { tileLocalPosition, tileZoomFromDistance, xyzFromGamePosition, type TileZoomRange } from './utils.ts';
 import type { LoadedTile, WalkabilityMask } from './tiles.ts';
 
 const DEFAULT_DOT_COUNT = 1000;
@@ -26,6 +27,7 @@ export class Simulation {
   private readonly speeds: Float32Array;
   private readonly turnTimers: Float32Array;
   private readonly walkabilityTiles = new LRUCache<string, WalkabilityTile>({ max: 1024 });
+  private tileZoomRange: TileZoomRange = { minZoom: 13, maxZoom: 14 };
   private startedAt: number | null = null;
   private completedSteps = 0;
   private elapsedSimulationSeconds = 0;
@@ -35,7 +37,10 @@ export class Simulation {
 
   constructor(
     private readonly scene: THREE.Scene,
-    private readonly camera: { renderedWorldCenter: Readonly<WorldCoordinate>; tileZoomLevel: number },
+    private readonly camera: {
+      position: Readonly<CameraPosition>;
+      camera: THREE.PerspectiveCamera;
+    },
     count = DEFAULT_DOT_COUNT,
   ) {
     this.count = count;
@@ -71,7 +76,7 @@ export class Simulation {
     this.glows.frustumCulled = false;
     this.glows.renderOrder = 1;
     this.scene.add(this.glows, this.dots);
-    this.setCenter(this.camera.renderedWorldCenter.x, this.camera.renderedWorldCenter.y);
+    this.setCenter(this.camera.position.x, this.camera.position.z);
   }
 
   /** Monotonic start timestamp in milliseconds, or null until started. */
@@ -84,14 +89,19 @@ export class Simulation {
     this.speedScale = speed;
   }
 
+  setTileZoomRange(range: TileZoomRange): void {
+    this.tileZoomRange = range;
+    this.relocateInvalidDots();
+  }
+
   start(): void {
     if (this.startedAt === null) this.startedAt = performance.now();
   }
 
-  /** Recenter and respawn the crowd when jumping to another city. */
-  setCenter(worldX: number, worldY: number): void {
-    this.centerX = worldX * WORLD_SIZE;
-    this.centerZ = worldY * WORLD_SIZE;
+  /** Recenter and respawn the crowd when jumping to another game-space position. */
+  setCenter(x: number, z: number): void {
+    this.centerX = x;
+    this.centerZ = z;
     for (let i = 0; i < this.count; i += 1) {
       const position = this.findValidSpawnPosition();
       this.positions[i * 2] = position.x;
@@ -148,21 +158,18 @@ export class Simulation {
   }
 
   private isValidPosition(x: number, z: number): boolean {
-    const worldX = x / WORLD_SIZE;
-    const worldY = z / WORLD_SIZE;
-    const currentZoom = this.camera.tileZoomLevel;
-    const fallbackZoom = currentZoom === 13 ? 14 : 13;
+    const currentZoom = tileZoomFromDistance(this.camera.position.y, this.camera.camera.fov, this.tileZoomRange);
+    const fallbackZoom = currentZoom === this.tileZoomRange.minZoom
+      ? this.tileZoomRange.maxZoom
+      : currentZoom - 1;
     for (const zoom of [currentZoom, fallbackZoom]) {
-      const count = 2 ** zoom;
-      const tileX = Math.floor(worldX * count);
-      const tileY = Math.floor(worldY * count);
-      const tile = this.walkabilityTiles.get(`${zoom}/${tileX}/${tileY}`);
+      const tileCoordinate = xyzFromGamePosition(x, z, zoom);
+      const tile = this.walkabilityTiles.get(`${zoom}/${tileCoordinate.x}/${tileCoordinate.y}`);
       if (!tile) continue;
-      const localX = worldX * count - tile.x;
-      const localY = worldY * count - tile.y;
+      const local = tileLocalPosition(x, z, tile);
       const resolution = tile.mask.resolution;
-      const cellX = THREE.MathUtils.clamp(Math.floor(localX * resolution), 0, resolution - 1);
-      const cellY = THREE.MathUtils.clamp(Math.floor(localY * resolution), 0, resolution - 1);
+      const cellX = THREE.MathUtils.clamp(Math.floor(local.x * resolution), 0, resolution - 1);
+      const cellY = THREE.MathUtils.clamp(Math.floor(local.z * resolution), 0, resolution - 1);
       const index = cellY * resolution + cellX;
       return (tile.mask.blocked[index >>> 3] & (1 << (index & 7))) === 0;
     }
@@ -214,9 +221,8 @@ export class Simulation {
   }
 
   private updateInstances(): void {
-    const center = this.camera.renderedWorldCenter;
-    const originX = center.x * WORLD_SIZE;
-    const originZ = center.y * WORLD_SIZE;
+    const originX = this.camera.position.x;
+    const originZ = this.camera.position.z;
     for (let i = 0; i < this.count; i += 1) {
       const x = this.positions[i * 2] - originX;
       const z = this.positions[i * 2 + 1] - originZ;

@@ -1,57 +1,42 @@
 import * as THREE from 'three';
 import { TypedEmitter } from 'tiny-typed-emitter';
 
-const MAX_MERCATOR_LATITUDE = 85.0511287798;
-const EARTH_CIRCUMFERENCE = 40075016.68557849;
-export const WORLD_SCALE = 0.05;
 export const DEFAULT_CAMERA_DISTANCE = 200;
 const CAMERA_PITCH = 1.0;
-export const WORLD_SIZE = EARTH_CIRCUMFERENCE * WORLD_SCALE;
+const MIN_CAMERA_DISTANCE = 3;
+const MAX_CAMERA_DISTANCE = 900;
 
-export interface TileCoordinate { x: number; y: number; z: number }
-export interface WorldCoordinate { x: number; y: number }
-export interface CameraLngLat { lng: number; lat: number }
-export interface CameraEvents {
-  'update:xyz': (tile: TileCoordinate) => void;
-  'update:lnglat': (position: CameraLngLat) => void;
-  update: (camera: CameraController) => void;
-}
+/** Game-space camera focus and orbit distance; x/z lie on the map plane, y controls zoom. */
+export interface CameraPosition { x: number; y: number; z: number }
+export interface CameraEvents { update: (camera: CameraController) => void }
 
-/** Camera state, damping, and normalized Web Mercator coordinate transforms. */
+/** Camera pose and input smoothing, independent of map projection and tile addressing. */
 export class CameraController extends TypedEmitter<CameraEvents> {
-  private target: WorldCoordinate = { x: 0.5, y: 0.5 };
-  private desiredTarget: WorldCoordinate = { x: 0.5, y: 0.5 };
-  private distance = DEFAULT_CAMERA_DISTANCE;
-  private desiredDistance = DEFAULT_CAMERA_DISTANCE;
+  private currentPosition: CameraPosition = { x: 0, y: DEFAULT_CAMERA_DISTANCE, z: 0 };
+  private targetPosition: CameraPosition = { x: 0, y: DEFAULT_CAMERA_DISTANCE, z: 0 };
   private yaw = 0.25;
   private desiredYaw = 0.25;
-  private minTileZoom = 13;
-  private maxTileZoom = 14;
-  private tileZoom = 14;
 
+  /** The Three.js perspective camera whose local pose is driven by this controller. */
   constructor(readonly camera: THREE.PerspectiveCamera) {
     super();
   }
 
-  get worldCenter(): Readonly<WorldCoordinate> { return this.desiredTarget; }
-  get renderedWorldCenter(): Readonly<WorldCoordinate> { return this.target; }
-  get cameraDistance(): number { return this.desiredDistance; }
-  get tileZoomLevel(): number { return this.tileZoom; }
+  /** Current smoothed game-space position. */
+  get position(): Readonly<CameraPosition> { return this.currentPosition; }
+  /** Requested game-space position; used by utilities to load data ahead of camera easing. */
+  get desiredPosition(): Readonly<CameraPosition> { return this.targetPosition; }
 
-  setCenter(lng: number, lat: number): void {
-    this.desiredTarget = CameraController.project(lng, lat);
+  setPosition(position: CameraPosition): void {
+    this.targetPosition = {
+      x: position.x,
+      y: THREE.MathUtils.clamp(position.y, MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE),
+      z: position.z,
+    };
   }
 
   setDistance(distance: number): void {
-    this.desiredDistance = THREE.MathUtils.clamp(distance, 3, 900);
-  }
-
-  setTileZoomRange(minZoom: number, maxZoom: number): void {
-    this.minTileZoom = Math.max(0, Math.floor(minZoom));
-    this.maxTileZoom = Math.max(this.minTileZoom, Math.floor(maxZoom));
-    this.tileZoom = THREE.MathUtils.clamp(this.tileZoom, this.minTileZoom, this.maxTileZoom);
-    this.updateTileZoom();
-    this.emit('update:xyz', this.worldToTile(this.tileZoom));
+    this.targetPosition.y = THREE.MathUtils.clamp(distance, MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
   }
 
   reset(): void {
@@ -61,66 +46,30 @@ export class CameraController extends TypedEmitter<CameraEvents> {
 
   /** Pan by a local ground-plane delta in Three.js scene units. */
   pan(deltaX: number, deltaZ: number): void {
-    this.desiredTarget.x += deltaX / WORLD_SIZE;
-    this.desiredTarget.y = THREE.MathUtils.clamp(this.desiredTarget.y + deltaZ / WORLD_SIZE, 0, 1);
+    this.targetPosition.x += deltaX;
+    this.targetPosition.z += deltaZ;
   }
 
+  /** Orbit horizontally; camera pitch is fixed. */
   orbit(deltaX: number): void {
     this.desiredYaw -= deltaX * 0.0065;
   }
 
   zoom(deltaY: number): void {
-    this.setDistance(this.desiredDistance * Math.exp(deltaY * 0.001));
+    this.setDistance(this.targetPosition.y * Math.exp(deltaY * 0.001));
   }
 
   zoomByStep(direction: number): void {
-    this.setDistance(this.desiredDistance * Math.exp(-direction * 0.25));
+    this.setDistance(this.targetPosition.y * Math.exp(-direction * 0.25));
   }
 
   move(right: number, forward: number, dt: number): void {
     if (!right && !forward) return;
     const cosYaw = Math.cos(this.desiredYaw);
     const sinYaw = Math.sin(this.desiredYaw);
-    const speed = this.desiredDistance * 1.08 * dt / WORLD_SIZE;
-    this.desiredTarget.x += speed * (cosYaw * right - sinYaw * forward);
-    this.desiredTarget.y = THREE.MathUtils.clamp(
-      this.desiredTarget.y + speed * (-sinYaw * right - cosYaw * forward), 0, 1,
-    );
-  }
-
-  worldToTile(zoom: number, world = this.desiredTarget): TileCoordinate {
-    const z = Math.max(0, Math.floor(zoom));
-    const count = 2 ** z;
-    return {
-      x: Math.floor(world.x * count),
-      y: THREE.MathUtils.clamp(Math.floor(world.y * count), 0, count - 1),
-      z,
-    };
-  }
-
-  private updateTileZoom(): void {
-    const visibleSpan = 2 * this.desiredDistance * Math.tan(this.camera.fov * Math.PI / 360);
-    while (this.tileZoom > this.minTileZoom && visibleSpan > this.tileSpan(this.tileZoom) * 2.8) this.tileZoom -= 1;
-    while (this.tileZoom < this.maxTileZoom && visibleSpan < this.tileSpan(this.tileZoom + 1) * 1.15) this.tileZoom += 1;
-    this.tileZoom = THREE.MathUtils.clamp(this.tileZoom, this.minTileZoom, this.maxTileZoom);
-  }
-
-  tileSpan(zoom: number): number { return WORLD_SIZE / (2 ** zoom); }
-
-  tilePosition(tile: TileCoordinate): THREE.Vector3 {
-    const count = 2 ** tile.z;
-    return new THREE.Vector3(
-      (tile.x / count - this.target.x) * WORLD_SIZE,
-      0,
-      (tile.y / count - this.target.y) * WORLD_SIZE,
-    );
-  }
-
-  coordinates(): CameraLngLat {
-    const lng = ((this.desiredTarget.x * 360) % 360 + 360) % 360 - 180;
-    const y = THREE.MathUtils.clamp(this.desiredTarget.y, 0, 1);
-    const lat = THREE.MathUtils.radToDeg(Math.atan(Math.sinh(Math.PI * (1 - 2 * y))));
-    return { lng, lat };
+    const speed = this.targetPosition.y * 1.08 * dt;
+    this.targetPosition.x += speed * (cosYaw * right - sinYaw * forward);
+    this.targetPosition.z += speed * (-sinYaw * right - cosYaw * forward);
   }
 
   resize(width: number, height: number): void {
@@ -129,42 +78,31 @@ export class CameraController extends TypedEmitter<CameraEvents> {
   }
 
   update(dt: number): void {
-    const previousTileZoom = this.tileZoom;
-    this.updateTileZoom();
-    const previousCenter = { ...this.target };
     const previousPosition = this.camera.position.clone();
-    const previousDistance = this.distance;
+    const previousFocus = { x: this.currentPosition.x, z: this.currentPosition.z };
+    const previousDistance = this.currentPosition.y;
     const previousYaw = this.yaw;
-    this.target.x += (this.desiredTarget.x - this.target.x) * (1 - Math.exp(-14 * dt));
-    this.target.y += (this.desiredTarget.y - this.target.y) * (1 - Math.exp(-14 * dt));
-    this.yaw += (this.desiredYaw - this.yaw) * (1 - Math.exp(-16 * dt));
-    this.distance += (this.desiredDistance - this.distance) * (1 - Math.exp(-14 * dt));
+    const positionDamping = 1 - Math.exp(-14 * dt);
 
-    const horizontal = Math.cos(CAMERA_PITCH) * this.distance;
+    this.currentPosition.x += (this.targetPosition.x - this.currentPosition.x) * positionDamping;
+    this.currentPosition.y += (this.targetPosition.y - this.currentPosition.y) * positionDamping;
+    this.currentPosition.z += (this.targetPosition.z - this.currentPosition.z) * positionDamping;
+    this.yaw += (this.desiredYaw - this.yaw) * (1 - Math.exp(-16 * dt));
+
+    const horizontal = Math.cos(CAMERA_PITCH) * this.currentPosition.y;
     this.camera.position.set(
       Math.sin(this.yaw) * horizontal,
-      Math.sin(CAMERA_PITCH) * this.distance,
+      Math.sin(CAMERA_PITCH) * this.currentPosition.y,
       Math.cos(this.yaw) * horizontal,
     );
     this.camera.lookAt(0, 0, 0);
-    this.camera.far = Math.max(5000, this.distance * 30);
+    this.camera.far = Math.max(5000, this.currentPosition.y * 30);
     this.camera.updateProjectionMatrix();
 
-    const centerChanged = this.target.x !== previousCenter.x || this.target.y !== previousCenter.y;
+    const focusChanged = this.currentPosition.x !== previousFocus.x || this.currentPosition.z !== previousFocus.z;
     const positionChanged = this.camera.position.distanceToSquared(previousPosition) > 1e-12;
-    const zoomChanged = this.distance !== previousDistance;
+    const zoomChanged = this.currentPosition.y !== previousDistance;
     const orientationChanged = this.yaw !== previousYaw;
-    const tileZoomChanged = this.tileZoom !== previousTileZoom;
-    if (centerChanged || positionChanged || zoomChanged || orientationChanged || tileZoomChanged) {
-      this.emit('update:xyz', this.worldToTile(this.tileZoom));
-      this.emit('update:lnglat', this.coordinates());
-      this.emit('update', this);
-    }
-  }
-
-  static project(lng: number, lat: number): WorldCoordinate {
-    const latitude = THREE.MathUtils.clamp(lat, -MAX_MERCATOR_LATITUDE, MAX_MERCATOR_LATITUDE);
-    const radians = THREE.MathUtils.degToRad(latitude);
-    return { x: (lng + 180) / 360, y: (1 - Math.asinh(Math.tan(radians)) / Math.PI) / 2 };
+    if (focusChanged || positionChanged || zoomChanged || orientationChanged) this.emit('update', this);
   }
 }

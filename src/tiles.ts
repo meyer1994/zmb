@@ -1,12 +1,13 @@
 import earcut, { flatten as flattenRings } from 'earcut';
 import { LRUCache } from 'lru-cache';
 import { TypedEmitter } from 'tiny-typed-emitter';
+import { EARTH_CIRCUMFERENCE, WORLD_SCALE, type TileCoordinate } from './utils.ts';
 import simplify from 'simplify-js';
 import { VectorTile } from '@mapbox/vector-tile';
 import type { VectorTileFeature, VectorTileLayer } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
 
-export interface TileCoordinate { x: number; y: number; z: number }
+export type { TileCoordinate } from './utils.ts';
 export interface FloorGeometryData { polygons: Float32Array[][] }
 export interface MeshGeometryData { positions: Float32Array; colors: Float32Array; indices: Uint32Array }
 export interface BuildingGeometryData extends MeshGeometryData {
@@ -32,8 +33,6 @@ export interface LoadedTile extends TileCoordinate { key: string; data: DecodedT
 export interface TilesEvents { 'tile:ready': (tile: LoadedTile) => void }
 interface TileDecodeResponse { id: number; data?: DecodedTileData; error?: string }
 
-const EARTH_CIRCUMFERENCE = 40075016.68557849;
-const WORLD_SCALE = 0.05;
 const BUILDING_HEIGHT_EXAGGERATION = 3;
 const GEOMETRY_SIMPLIFY_TOLERANCE = 3;
 const FALLBACK_EXTENT = 4096;

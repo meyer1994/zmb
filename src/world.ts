@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { LRUCache } from 'lru-cache';
-import { WORLD_SIZE, type CameraController, type TileCoordinate } from './camera.ts';
+import type { CameraController } from './camera.ts';
+import { tilePosition, tileSpan, type TileCoordinate } from './utils.ts';
 import type { DecodedTileData, LoadedTile } from './tiles.ts';
 
 interface RenderedTile extends TileCoordinate {
@@ -97,8 +98,8 @@ export class World {
   render(): void {
     const camera = this.cameraController;
     if (this.scene.fog instanceof THREE.Fog && camera) {
-      this.scene.fog.near = camera.cameraDistance * 5;
-      this.scene.fog.far = camera.cameraDistance * 24;
+      this.scene.fog.near = camera.position.y * 5;
+      this.scene.fog.far = camera.position.y * 24;
     }
     this.renderer.render(this.scene, this.camera);
   }
@@ -119,13 +120,8 @@ export class World {
   private positionTile(tile: TileCoordinate, group: THREE.Group): void {
     const camera = this.cameraController;
     if (!camera) return;
-    const center = camera.renderedWorldCenter;
-    const count = 2 ** tile.z;
-    group.position.set(
-      (tile.x / count - center.x) * WORLD_SIZE,
-      0,
-      (tile.y / count - center.y) * WORLD_SIZE,
-    );
+    const position = tilePosition(tile, camera.position);
+    group.position.set(position.x, position.y, position.z);
   }
 
   private makeFloorTexture(image: ImageBitmap): THREE.Texture {
@@ -140,7 +136,7 @@ export class World {
   private makeTileGroup(decoded: DecodedTileData, zoom: number): THREE.Group {
     const camera = this.cameraController!;
     const group = new THREE.Group();
-    const span = camera.tileSpan(zoom);
+    const span = tileSpan(zoom);
     const groundGeometry = new THREE.PlaneGeometry(span * 0.998, span * 0.998);
     groundGeometry.rotateX(-Math.PI / 2);
     const groundMaterial = new THREE.MeshStandardMaterial({ map: this.makeFloorTexture(decoded.floorImage), roughness: 1 });
