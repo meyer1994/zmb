@@ -1,7 +1,7 @@
 import { Timer } from 'three';
 import { CameraController, DEFAULT_CAMERA_DISTANCE } from './camera.ts';
-import { KeyboardInputs } from './inputs.ts';
-import { Simulation, type SimulationSpeed } from './simulation.ts';
+import { KeyboardInputs, UIInputs } from './inputs.ts';
+import { Simulation } from './simulation.ts';
 import { Tiles } from './tiles.ts';
 import { World } from './world.ts';
 import {
@@ -27,6 +27,7 @@ export class Game {
   private world!: World;
   private camera!: CameraController;
   private inputs!: KeyboardInputs;
+  private uiInputs!: UIInputs;
   private tiles!: Tiles;
   private simulation!: Simulation;
   private mapOrigin: MapOrigin = cities['san-francisco'];
@@ -50,6 +51,7 @@ export class Game {
     this.world = new World(this.root);
     this.camera = new CameraController(this.world.camera, this.world.canvas);
     this.inputs = new KeyboardInputs();
+    this.uiInputs = new UIInputs();
     this.simulation = new Simulation();
     this.world.setMapOrigin(this.mapOrigin);
     this.world.updateView(this.camera.distance);
@@ -57,6 +59,7 @@ export class Game {
     this.inputs.on('input:reset', () => this.camera.reset());
     this.inputs.on('input:zoomStep', (direction) => this.camera.zoomByStep(direction));
     this.inputs.on('input:move', (right, forward, dt) => this.camera.move(right, forward, dt));
+    this.uiInputs.on('input:simulationSpeed', (speed) => this.simulation.setSpeed(speed));
 
     this.simulation.on('update:dot', (frame) => this.world.updateDots(frame));
 
@@ -65,8 +68,6 @@ export class Game {
       this.world.addTile(tile);
       this.simulation.addTile(tile);
     });
-
-    this.bindSimulationSpeedControls();
 
     document.querySelectorAll<HTMLButtonElement>('.location-chip').forEach((button) => {
       button.addEventListener('click', () => {
@@ -125,22 +126,6 @@ export class Game {
     this.activeTileKeys = keys;
     this.world.setActiveTileKeys(keys);
     this.simulation.setActiveTileKeys(keys);
-  }
-
-  private bindSimulationSpeedControls(): void {
-    const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-simulation-speed]')];
-    buttons.forEach((button) => {
-      button.addEventListener('click', () => {
-        const speed = Number(button.dataset.simulationSpeed);
-        if (![1, 2, 4, 8, 16].includes(speed)) return;
-        this.simulation.setSpeed(speed as SimulationSpeed);
-        buttons.forEach((option) => {
-          const active = option === button;
-          option.classList.toggle('is-active', active);
-          option.setAttribute('aria-pressed', String(active));
-        });
-      });
-    });
   }
 
   private setCity(key: CityKey): void {
