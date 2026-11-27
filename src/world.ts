@@ -13,7 +13,7 @@ interface RenderedTile extends TileCoordinate {
   data: DecodedTileData;
 }
 
-const DOT_RADIUS = 0.22;
+const DOT_RADIUS = 0.05;
 
 export interface WorldStyle {
   background: string;
@@ -123,6 +123,8 @@ export class World {
   private readonly hoverRaycaster = new THREE.Raycaster();
   private readonly hoverPointer = new THREE.Vector2();
   private readonly hoverColor = new THREE.Color();
+  private readonly dotTint = new THREE.Color();
+  private dotInfectionStates = new Uint8Array();
   private readonly dotDummy = new THREE.Object3D();
   private readonly glowDummy = new THREE.Object3D();
   private dots: THREE.InstancedMesh | null = null;
@@ -268,6 +270,7 @@ export class World {
       toneMapped: false,
     });
     this.dots = new THREE.InstancedMesh(new THREE.SphereGeometry(DOT_RADIUS, 7, 5), dotMaterial, count);
+    this.dotInfectionStates = new Uint8Array(count);
     this.dots.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.dots.frustumCulled = false;
 
@@ -293,7 +296,15 @@ export class World {
   private updateDotInstances(frame: DotFrame, origin: MapOrigin): void {
     if (!this.dots || !this.glows) return;
     const projectedOrigin = worldPositionFromLngLat(origin.lng, origin.lat);
+    let infectionColorsChanged = false;
     for (let i = 0; i < frame.count; i += 1) {
+      if (this.dotInfectionStates[i] !== frame.infected[i]) {
+        this.dotInfectionStates[i] = frame.infected[i];
+        this.dotTint.set(frame.infected[i] ? '#e22d3f' : '#ffffff');
+        this.dots.setColorAt(i, this.dotTint);
+        this.glows.setColorAt(i, this.dotTint);
+        infectionColorsChanged = true;
+      }
       const x = frame.positions[i * 2] - projectedOrigin.x;
       const z = frame.positions[i * 2 + 1] - projectedOrigin.z;
       this.dotDummy.position.set(x, DOT_RADIUS, z);
@@ -304,12 +315,16 @@ export class World {
 
       this.glowDummy.position.set(x, 0.035, z);
       this.glowDummy.rotation.set(0, 0, 0);
-      this.glowDummy.scale.set(2.4, 1, 2.4);
+      this.glowDummy.scale.set(1.2, 1, 1.2);
       this.glowDummy.updateMatrix();
       this.glows.setMatrixAt(i, this.glowDummy.matrix);
     }
     this.dots.instanceMatrix.needsUpdate = true;
     this.glows.instanceMatrix.needsUpdate = true;
+    if (infectionColorsChanged) {
+      if (this.dots.instanceColor) this.dots.instanceColor.needsUpdate = true;
+      if (this.glows.instanceColor) this.glows.instanceColor.needsUpdate = true;
+    }
   }
 
   private static makeGlowTexture(): THREE.CanvasTexture {

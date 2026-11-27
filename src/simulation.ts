@@ -3,26 +3,32 @@ import { TypedEmitter } from 'tiny-typed-emitter';
 import type { LoadedTile, WalkabilityMask } from './tiles.types.ts';
 import { tileLocalPosition, type TileZoomRange, xyzFromWorldPosition } from './utils.ts';
 
-const DEFAULT_DOT_COUNT = 1000;
+const DEFAULT_DOT_COUNT = 10_000;
 const DOT_SPEED_MIN = 0.3;
 const DOT_SPEED_MAX = 0.75;
 const WANDER_RADIUS = 220;
+const INFECTION_RADIUS = 0.25;
+const INFECTION_RATE = 0.6;
+const INFECTION_CHECK_INTERVAL = 0.25;
 const MAX_SIMULATION_STEP = 0.05;
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 export type SimulationSpeed = 1 | 2 | 4 | 8 | 16;
 
-export interface DotFrame { positions: Float32Array; count: number }
+export interface DotFrame { positions: Float32Array; infected: Uint8Array; count: number }
 export interface SimulationEvents { 'update:dot': (frame: DotFrame) => void }
 interface Point { x: number; z: number }
 interface WalkabilityTile { key: string; x: number; y: number; z: number; mask: WalkabilityMask }
 
-/** 1,000 wandering ground dots that avoid streamed building footprints and water. */
+/** Lightweight random walkers with mask-based building avoidance and spatial-hash infection. */
 export class Simulation extends TypedEmitter<SimulationEvents> {
   readonly count: number;
   private readonly positions: Float32Array;
   private readonly headings: Float32Array;
   private readonly speeds: Float32Array;
   private readonly turnTimers: Float32Array;
+  private readonly infected: Uint8Array;
+  private readonly pendingInfections: Uint8Array;
+  private readonly infectionBuckets = new Map<number, number[]>();
   private readonly walkabilityTiles = new Map<string, WalkabilityTile>();
   private tileZoomRange: TileZoomRange = { minZoom: 13, maxZoom: 14 };
   private tileZoomLevel = 14;
@@ -30,8 +36,10 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
   private completedSteps = 0;
   private elapsedSimulationSeconds = 0;
   private speedScale: SimulationSpeed = 1;
+  private infectionCheckTime = 0;
   private centerX = 0;
   private centerZ = 0;
+  private infectedCount = 0;
 
   constructor(count = DEFAULT_DOT_COUNT) {
     super();
@@ -40,14 +48,20 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     this.headings = new Float32Array(count);
     this.speeds = new Float32Array(count);
     this.turnTimers = new Float32Array(count);
+    this.infected = new Uint8Array(count);
+    this.pendingInfections = new Uint8Array(count);
+    if (count > 0) {
+      this.infected[Math.floor(Math.random() * count)] = 1;
+      this.infectedCount = 1;
+    }
     this.setCenter(0, 0);
   }
 
-  /** Monotonic start timestamp in milliseconds, or null until started. */
   get startTime(): number | null { return this.startedAt; }
   get stepCount(): number { return this.completedSteps; }
   get speed(): SimulationSpeed { return this.speedScale; }
   get elapsedSeconds(): number { return this.elapsedSimulationSeconds; }
+  get infections(): number { return this.infectedCount; }
 
   setSpeed(speed: SimulationSpeed): void {
     this.speedScale = speed;
@@ -69,7 +83,6 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     if (this.startedAt === null) this.startedAt = performance.now();
   }
 
-  /** Recenter and respawn the crowd when jumping to another game-space position. */
   setCenter(x: number, z: number): void {
     this.centerX = x;
     this.centerZ = z;
@@ -93,8 +106,33 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
 
   addTile(tile: LoadedTile): void {
     if (this.walkabilityTiles.has(tile.key)) return;
-    this.walkabilityTiles.set(tile.key, { key: tile.key, x: tile.x, y: tile.y, z: tile.z, mask: tile.data.walkability });
+    this.walkabilityTiles.set(tile.key, {
+      key: tile.key,
+      x: tile.x,
+      y: tile.y,
+      z: tile.z,
+      mask: tile.data.walkability,
+    });
     this.relocateInvalidDots();
+  }
+
+  tick(dt: number): void {
+    this.start();
+    this.completedSteps += 1;
+    const elapsed = Math.min(Math.max(dt, 0), MAX_SIMULATION_STEP) * this.speedScale;
+    this.elapsedSimulationSeconds += elapsed;
+    if (elapsed <= 0) return;
+
+    const substeps = Math.ceil(elapsed / MAX_SIMULATION_STEP);
+    const step = elapsed / substeps;
+    for (let substep = 0; substep < substeps; substep += 1) this.advanceAgents(step);
+
+    this.infectionCheckTime += elapsed;
+    while (this.infectionCheckTime >= INFECTION_CHECK_INTERVAL) {
+      this.spreadInfection(INFECTION_CHECK_INTERVAL);
+      this.infectionCheckTime -= INFECTION_CHECK_INTERVAL;
+    }
+    this.emitDots();
   }
 
   private relocateInvalidDots(): void {
@@ -151,19 +189,6 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     return true;
   }
 
-  tick(dt: number): void {
-    this.start();
-    this.completedSteps += 1;
-    const elapsed = Math.min(Math.max(dt, 0), MAX_SIMULATION_STEP) * this.speedScale;
-    this.elapsedSimulationSeconds += elapsed;
-    if (elapsed <= 0) return;
-
-    const substeps = Math.ceil(elapsed / MAX_SIMULATION_STEP);
-    const step = elapsed / substeps;
-    for (let substep = 0; substep < substeps; substep += 1) this.advanceAgents(step);
-    this.emitDots();
-  }
-
   private advanceAgents(step: number): void {
     for (let i = 0; i < this.count; i += 1) {
       const p = i * 2;
@@ -195,7 +220,67 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     }
   }
 
+  private spreadInfection(dt: number): void {
+    const cellSize = INFECTION_RADIUS;
+    const gridWidth = Math.ceil((WANDER_RADIUS * 2) / cellSize) + 2;
+    const gridOffset = Math.ceil(WANDER_RADIUS / cellSize) + 1;
+
+    for (const [key, bucket] of this.infectionBuckets) {
+      if (bucket.length === 0) this.infectionBuckets.delete(key);
+      else bucket.length = 0;
+    }
+
+    for (let i = 0; i < this.count; i += 1) {
+      const x = this.positions[i * 2] - this.centerX;
+      const z = this.positions[i * 2 + 1] - this.centerZ;
+      const cellX = Math.floor(x / cellSize) + gridOffset;
+      const cellZ = Math.floor(z / cellSize) + gridOffset;
+      const key = cellZ * gridWidth + cellX;
+      let bucket = this.infectionBuckets.get(key);
+      if (!bucket) {
+        bucket = [];
+        this.infectionBuckets.set(key, bucket);
+      }
+      bucket.push(i);
+    }
+
+    this.pendingInfections.fill(0);
+    const radiusSquared = INFECTION_RADIUS * INFECTION_RADIUS;
+    for (let i = 0; i < this.count; i += 1) {
+      if (this.infected[i]) continue;
+      const x = this.positions[i * 2] - this.centerX;
+      const z = this.positions[i * 2 + 1] - this.centerZ;
+      const cellX = Math.floor(x / cellSize) + gridOffset;
+      const cellZ = Math.floor(z / cellSize) + gridOffset;
+      let closeInfected = 0;
+
+      for (let dz = -1; dz <= 1; dz += 1) {
+        for (let dx = -1; dx <= 1; dx += 1) {
+          const bucket = this.infectionBuckets.get((cellZ + dz) * gridWidth + cellX + dx);
+          if (!bucket) continue;
+          for (const other of bucket) {
+            if (!this.infected[other]) continue;
+            const offset = other * 2;
+            const deltaX = this.positions[offset] - this.positions[i * 2];
+            const deltaZ = this.positions[offset + 1] - this.positions[i * 2 + 1];
+            if (deltaX * deltaX + deltaZ * deltaZ <= radiusSquared) closeInfected += 1;
+          }
+        }
+      }
+
+      if (closeInfected === 0) continue;
+      const chance = 1 - Math.exp(-INFECTION_RATE * closeInfected * dt);
+      if (Math.random() < chance) this.pendingInfections[i] = 1;
+    }
+
+    for (let i = 0; i < this.count; i += 1) {
+      if (!this.pendingInfections[i]) continue;
+      this.infected[i] = 1;
+      this.infectedCount += 1;
+    }
+  }
+
   private emitDots(): void {
-    this.emit('update:dot', { positions: this.positions, count: this.count });
+    this.emit('update:dot', { positions: this.positions, infected: this.infected, count: this.count });
   }
 }
