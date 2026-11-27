@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { tilePosition, tileSpan, worldPositionFromLngLat, type MapOrigin, type TileCoordinate } from './utils.ts';
-import type { BuildingGeometryData, DecodedTileData, LoadedTile } from './tiles.ts';
+import type { BuildingGeometryData, DecodedTileData, LoadedTile } from './tiles.types.ts';
 import type { DotFrame } from './simulation.ts';
 
 interface RenderedTile extends TileCoordinate {

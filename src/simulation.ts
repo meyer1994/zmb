@@ -1,6 +1,6 @@
 import { TypedEmitter } from 'tiny-typed-emitter';
 import { tileLocalPosition, xyzFromWorldPosition, type TileZoomRange } from './utils.ts';
-import type { LoadedTile, WalkabilityMask } from './tiles.ts';
+import type { LoadedTile, WalkabilityMask } from './tiles.types.ts';
 
 const DEFAULT_DOT_COUNT = 1000;
 const DOT_SPEED_MIN = 0.3;

@@ -3,8 +3,16 @@ import simplify from 'simplify-js';
 import { VectorTile } from '@mapbox/vector-tile';
 import type { VectorTileFeature, VectorTileLayer } from '@mapbox/vector-tile';
 import { PbfReader } from 'pbf';
-import { EARTH_CIRCUMFERENCE, WORLD_SCALE, type TileCoordinate } from './utils.ts';
-import type { BuildingGeometryData, DecodedTileData, FloorGeometryData, WalkabilityMask } from './tiles.ts';
+import { EARTH_CIRCUMFERENCE, WORLD_SCALE } from './utils.ts';
+import type {
+  BuildingGeometryData,
+  DecodedTileData,
+  FloorGeometryData,
+  TileCoordinate,
+  TileDecodeRequest,
+  TileDecodeResponse,
+  WalkabilityMask,
+} from './tiles.types.ts';
 
 const BUILDING_HEIGHT_EXAGGERATION = 3;
 const GEOMETRY_SIMPLIFY_TOLERANCE = 3;
@@ -511,13 +519,10 @@ class TileDecoder {
   }
 }
 
-interface DecodeRequest { id: number; tile: TileCoordinate; bytes: ArrayBuffer }
-interface DecodeResult { id: number; data?: DecodedTileData; error?: string }
-
 const decoder = new TileDecoder();
 const workerScope = self as unknown as {
-  addEventListener(type: 'message', listener: (event: MessageEvent<DecodeRequest>) => void): void;
-  postMessage(message: unknown, transferables: Transferable[]): void;
+  addEventListener(type: 'message', listener: (event: MessageEvent<TileDecodeRequest>) => void): void;
+  postMessage(message: TileDecodeResponse, transferables: Transferable[]): void;
 };
 
 function collectTransferables(value: unknown, transferables: Transferable[], seen: Set<ArrayBuffer>): void {
@@ -543,18 +548,18 @@ function collectTransferables(value: unknown, transferables: Transferable[], see
   for (const item of Object.values(value)) collectTransferables(item, transferables, seen);
 }
 
-workerScope.addEventListener('message', (event: MessageEvent<DecodeRequest>) => {
+workerScope.addEventListener('message', (event: MessageEvent<TileDecodeRequest>) => {
   void decodeTile(event.data);
 });
 
-async function decodeTile({ id, tile, bytes }: DecodeRequest): Promise<void> {
+async function decodeTile({ id, tile, bytes }: TileDecodeRequest): Promise<void> {
   try {
     const data = await decoder.decode(bytes, tile);
     const transferables: Transferable[] = [];
     collectTransferables(data, transferables, new Set());
-    workerScope.postMessage({ id, data } satisfies DecodeResult, transferables);
+    workerScope.postMessage({ id, data } satisfies TileDecodeResponse, transferables);
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : String(cause);
-    workerScope.postMessage({ id, error } satisfies DecodeResult, []);
+    workerScope.postMessage({ id, error } satisfies TileDecodeResponse, []);
   }
 }

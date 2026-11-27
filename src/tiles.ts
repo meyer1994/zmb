@@ -1,31 +1,24 @@
 import { TypedEmitter } from 'tiny-typed-emitter';
-import type { TileCoordinate } from './utils.ts';
+import type {
+  DecodedTileData,
+  TileCoordinate,
+  TileDecodeRequest,
+  TileDecodeResponse,
+  TilesEvents,
+} from './tiles.types.ts';
 
-export type { TileCoordinate } from './utils.ts';
-export interface FloorGeometryData { polygons: Float32Array[][] }
-export interface MeshGeometryData { positions: Float32Array; indices: Uint32Array }
-export interface BuildingGeometryData extends MeshGeometryData {
-  normals: Float32Array;
-  heights: Float32Array;
-  bounds: { center: [number, number, number]; radius: number };
-  vertexRanges: Uint32Array;
-  faceRanges: Uint32Array;
-  footprints: Float32Array[][];
-}
-export interface WalkabilityMask { resolution: number; blocked: Uint8Array }
-export interface DecodedTileData {
-  buildings: BuildingGeometryData;
-  walkability: WalkabilityMask;
-  bridges: FloorGeometryData;
-  streets: FloorGeometryData;
-  paths: FloorGeometryData;
-  grass: FloorGeometryData;
-  parks: FloorGeometryData;
-  water: FloorGeometryData;
-}
-export interface LoadedTile extends TileCoordinate { key: string; data: DecodedTileData }
-export interface TilesEvents { 'tile:ready': (tile: LoadedTile) => void }
-interface TileDecodeResponse { id: number; data?: DecodedTileData; error?: string }
+export type {
+  BuildingGeometryData,
+  DecodedTileData,
+  FloorGeometryData,
+  LoadedTile,
+  MeshGeometryData,
+  TileDecodeRequest,
+  TileDecodeResponse,
+  TileCoordinate,
+  TilesEvents,
+  WalkabilityMask,
+} from './tiles.types.ts';
 
 const TILE_STREAM_CONFIG = { maxBuildingZoom: 18 };
 
@@ -85,7 +78,8 @@ export class Tiles extends TypedEmitter<TilesEvents> {
     return new Promise<DecodedTileData>((resolve, reject) => {
       this.decodeRequests.set(id, { resolve, reject });
       try {
-        this.worker.postMessage({ id, tile, bytes }, [bytes]);
+        const payload: TileDecodeRequest = { id, tile, bytes };
+        this.worker.postMessage(payload, [bytes]);
       } catch (cause) {
         this.decodeRequests.delete(id);
         reject(cause instanceof Error ? cause : new Error(String(cause)));
@@ -97,9 +91,8 @@ export class Tiles extends TypedEmitter<TilesEvents> {
     const request = this.decodeRequests.get(event.data.id);
     if (!request) return;
     this.decodeRequests.delete(event.data.id);
-    if (event.data.error) request.reject(new Error(event.data.error));
-    else if (event.data.data) request.resolve(event.data.data);
-    else request.reject(new Error('Tile worker returned an empty result'));
+    if ('error' in event.data) request.reject(new Error(event.data.error));
+    else request.resolve(event.data.data);
   };
 
   private readonly handleWorkerError = (event: ErrorEvent): void => {
