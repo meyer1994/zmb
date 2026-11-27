@@ -47,27 +47,36 @@ export class Game {
   async init(): Promise<void> {
     if (this.initialized) return;
 
-    this.tiles = new Tiles();
-    this.world = new World(this.root);
-    this.camera = new CameraController(this.world.camera, this.world.canvas);
-    this.inputs = new KeyboardInputs();
-    this.uiInputs = new UIInputs();
+    this.tiles = new Tiles();  // loads tiles by xyz
     this.simulation = new Simulation();
+
+    this.world = new World(this.root);
+
+    // canvas is needed so we can listen for inputs on the canvas element
+    this.camera = new CameraController(this.world.camera, this.world.canvas);
+
+    this.uiInputs = new UIInputs();  // buttons on the UI
+    this.inputs = new KeyboardInputs();
+
+    // set the map origin and update the view
     this.world.setMapOrigin(this.mapOrigin);
     this.world.updateView(this.camera.distance);
 
+    // hook inputs to actions
     this.inputs.on('input:reset', () => this.camera.reset());
     this.inputs.on('input:zoomStep', (direction) => this.camera.zoomByStep(direction));
-    this.inputs.on('input:move', (right, forward, dt) => this.camera.move(right, forward, dt));
+    this.inputs.on('input:move', (right, forward) => this.camera.setMovement(right, forward));
     this.uiInputs.on('input:simulationSpeed', (speed) => this.simulation.setSpeed(speed));
 
+    // hook simulation to the view
     this.simulation.on('update:dot', (frame) => this.world.updateDots(frame));
 
+    // update view on camera update
     this.camera.on('update', () => this.updateCameraView());
-    this.tiles.on('tile:ready', (tile) => {
-      this.world.addTile(tile);
-      this.simulation.addTile(tile);
-    });
+
+    // we can update both independently, but we want to keep them in sync
+    this.tiles.on('tile:ready', (tile) => this.world.addTile(tile));
+    this.tiles.on('tile:ready', (tile) => this.simulation.addTile(tile));
 
     document.querySelectorAll<HTMLButtonElement>('.location-chip').forEach((button) => {
       button.addEventListener('click', () => {
@@ -95,8 +104,8 @@ export class Game {
     this.world.renderer.setAnimationLoop((timestamp) => {
       this.timer.update(timestamp);
       const dt = Math.min(this.timer.getDelta(), 0.05);
-      this.inputs.update(dt);
-      this.camera.update();
+      this.inputs.update();
+      this.camera.update(dt);
       this.simulation.tick(dt);
       this.world.render();
     });

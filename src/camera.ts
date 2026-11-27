@@ -14,6 +14,8 @@ export interface CameraEvents { update: (camera: CameraController) => void }
 /** MapControls-backed camera with a fixed pitch and a local Three.js-space target. */
 export class CameraController extends TypedEmitter<CameraEvents> {
   readonly controls: MapControls;
+  private movementRight = 0;
+  private movementForward = 0;
 
   constructor(readonly camera: PerspectiveCamera, domElement: HTMLElement) {
     super();
@@ -41,7 +43,13 @@ export class CameraController extends TypedEmitter<CameraEvents> {
     return this.camera.position.distanceTo(this.controls.target);
   }
 
-  update(): void {
+  setMovement(right: number, forward: number): void {
+    this.movementRight = right;
+    this.movementForward = forward;
+  }
+
+  update(dt: number): void {
+    if (this.movementRight || this.movementForward) this.applyKeyboardMovement(dt);
     this.controls.update();
   }
 
@@ -61,18 +69,16 @@ export class CameraController extends TypedEmitter<CameraEvents> {
     this.setDistance(this.distance * Math.exp(-direction * 0.25));
   }
 
-  move(right: number, forward: number, dt: number): void {
-    if (!right && !forward) return;
+  private applyKeyboardMovement(dt: number): void {
     const direction = this.camera.getWorldDirection(new Vector3()).setY(0).normalize();
     const rightDirection = new Vector3(-direction.z, 0, direction.x).normalize();
     const speed = this.distance * 1.08 * dt;
-    const deltaX = (rightDirection.x * right + direction.x * forward) * speed;
-    const deltaZ = (rightDirection.z * right + direction.z * forward) * speed;
+    const deltaX = (rightDirection.x * this.movementRight + direction.x * this.movementForward) * speed;
+    const deltaZ = (rightDirection.z * this.movementRight + direction.z * this.movementForward) * speed;
     this.controls.target.x += deltaX;
     this.controls.target.z += deltaZ;
     this.camera.position.x += deltaX;
     this.camera.position.z += deltaZ;
-    this.controls.update();
   }
 
   dispose(): void {

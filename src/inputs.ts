@@ -3,7 +3,7 @@ import type { SimulationSpeed } from './simulation.ts';
 
 export interface KeyboardInputEvents {
   'input:zoomStep': (direction: number) => void;
-  'input:move': (right: number, forward: number, dt: number) => void;
+  'input:move': (right: number, forward: number) => void;
   'input:reset': () => void;
 }
 
@@ -17,17 +17,18 @@ export class KeyboardInputs extends TypedEmitter<KeyboardInputEvents> {
     this.bindInput();
   }
 
-  update(dt: number): void {
+  update(): void {
     const right = Number(this.keys.has('d') || this.keys.has('arrowright'))
       - Number(this.keys.has('a') || this.keys.has('arrowleft'));
     const forward = Number(this.keys.has('w') || this.keys.has('arrowup'))
       - Number(this.keys.has('s') || this.keys.has('arrowdown'));
-    if (right || forward) this.emit('input:move', right, forward, dt);
+    this.emit('input:move', right, forward);
   }
 
   dispose(): void {
     this.abortController.abort();
     this.keys.clear();
+    this.emit('input:move', 0, 0);
   }
 
   private bindInput(): void {
