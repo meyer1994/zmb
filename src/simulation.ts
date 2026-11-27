@@ -1,32 +1,30 @@
-import * as THREE from 'three';
-import type { CameraPosition } from './camera.ts';
-import { tileLocalPosition, tileZoomFromDistance, xyzFromGamePosition, type TileZoomRange } from './utils.ts';
+import { TypedEmitter } from 'tiny-typed-emitter';
+import { tileLocalPosition, xyzFromWorldPosition, type TileZoomRange } from './utils.ts';
 import type { LoadedTile, WalkabilityMask } from './tiles.ts';
 
 const DEFAULT_DOT_COUNT = 1000;
-const DOT_RADIUS = 0.22;
 const DOT_SPEED_MIN = 0.3;
 const DOT_SPEED_MAX = 0.75;
 const WANDER_RADIUS = 220;
 const MAX_SIMULATION_STEP = 0.05;
+const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 export type SimulationSpeed = 1 | 2 | 4 | 8 | 16;
 
+export interface DotFrame { positions: Float32Array; count: number }
+export interface SimulationEvents { 'update:dot': (frame: DotFrame) => void }
 interface Point { x: number; z: number }
 interface WalkabilityTile { key: string; x: number; y: number; z: number; mask: WalkabilityMask }
 
 /** 1,000 wandering ground dots that avoid streamed building footprints and water. */
-export class Simulation {
+export class Simulation extends TypedEmitter<SimulationEvents> {
   readonly count: number;
-  private readonly dots: THREE.InstancedMesh;
-  private readonly glows: THREE.InstancedMesh;
-  private readonly dummy = new THREE.Object3D();
-  private readonly glowDummy = new THREE.Object3D();
   private readonly positions: Float32Array;
   private readonly headings: Float32Array;
   private readonly speeds: Float32Array;
   private readonly turnTimers: Float32Array;
   private readonly walkabilityTiles = new Map<string, WalkabilityTile>();
   private tileZoomRange: TileZoomRange = { minZoom: 13, maxZoom: 14 };
+  private tileZoomLevel = 14;
   private startedAt: number | null = null;
   private completedSteps = 0;
   private elapsedSimulationSeconds = 0;
@@ -34,48 +32,14 @@ export class Simulation {
   private centerX = 0;
   private centerZ = 0;
 
-  constructor(
-    private readonly scene: THREE.Scene,
-    private readonly camera: {
-      position: Readonly<CameraPosition>;
-      camera: THREE.PerspectiveCamera;
-    },
-    count = DEFAULT_DOT_COUNT,
-  ) {
+  constructor(count = DEFAULT_DOT_COUNT) {
+    super();
     this.count = count;
     this.positions = new Float32Array(count * 2);
     this.headings = new Float32Array(count);
     this.speeds = new Float32Array(count);
     this.turnTimers = new Float32Array(count);
-    const dotMaterial = new THREE.MeshStandardMaterial({
-      color: '#ffad8f',
-      emissive: '#ff5938',
-      emissiveIntensity: 0.75,
-      roughness: 0.8,
-      toneMapped: false,
-    });
-    this.dots = new THREE.InstancedMesh(new THREE.SphereGeometry(DOT_RADIUS, 7, 5), dotMaterial, count);
-    this.dots.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.dots.frustumCulled = false;
-
-    const glowGeometry = new THREE.PlaneGeometry(1, 1);
-    glowGeometry.rotateX(-Math.PI / 2);
-    const glowMaterial = new THREE.MeshBasicMaterial({
-      map: Simulation.makeGlowTexture(),
-      color: '#ff694e',
-      transparent: true,
-      opacity: 0.8,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
-    this.glows = new THREE.InstancedMesh(glowGeometry, glowMaterial, count);
-    this.glows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.glows.frustumCulled = false;
-    this.glows.renderOrder = 1;
-    this.scene.add(this.glows, this.dots);
-    this.setCenter(this.camera.position.x, this.camera.position.z);
+    this.setCenter(0, 0);
   }
 
   /** Monotonic start timestamp in milliseconds, or null until started. */
@@ -90,6 +54,13 @@ export class Simulation {
 
   setTileZoomRange(range: TileZoomRange): void {
     this.tileZoomRange = range;
+    this.setTileZoom(this.tileZoomLevel);
+  }
+
+  setTileZoom(zoom: number): void {
+    const nextZoom = clamp(Math.floor(zoom), this.tileZoomRange.minZoom, this.tileZoomRange.maxZoom);
+    if (nextZoom === this.tileZoomLevel) return;
+    this.tileZoomLevel = nextZoom;
     this.relocateInvalidDots();
   }
 
@@ -109,7 +80,7 @@ export class Simulation {
       this.speeds[i] = DOT_SPEED_MIN + Math.random() * (DOT_SPEED_MAX - DOT_SPEED_MIN);
       this.turnTimers[i] = Math.random() * 2;
     }
-    this.updateInstances();
+    this.emitDots();
   }
 
   setActiveTileKeys(keys: Iterable<string>): void {
@@ -135,7 +106,7 @@ export class Simulation {
       this.positions[p + 1] = position.z;
       moved = true;
     }
-    if (moved) this.updateInstances();
+    if (moved) this.emitDots();
   }
 
   private findValidSpawnPosition(): Point {
@@ -161,18 +132,18 @@ export class Simulation {
   }
 
   private isValidPosition(x: number, z: number): boolean {
-    const currentZoom = tileZoomFromDistance(this.camera.position.y, this.camera.camera.fov, this.tileZoomRange);
+    const currentZoom = this.tileZoomLevel;
     const fallbackZoom = currentZoom === this.tileZoomRange.minZoom
       ? this.tileZoomRange.maxZoom
       : currentZoom - 1;
     for (const zoom of [currentZoom, fallbackZoom]) {
-      const tileCoordinate = xyzFromGamePosition(x, z, zoom);
+      const tileCoordinate = xyzFromWorldPosition(x, z, zoom);
       const tile = this.walkabilityTiles.get(`${zoom}/${tileCoordinate.x}/${tileCoordinate.y}`);
       if (!tile) continue;
       const local = tileLocalPosition(x, z, tile);
       const resolution = tile.mask.resolution;
-      const cellX = THREE.MathUtils.clamp(Math.floor(local.x * resolution), 0, resolution - 1);
-      const cellY = THREE.MathUtils.clamp(Math.floor(local.z * resolution), 0, resolution - 1);
+      const cellX = clamp(Math.floor(local.x * resolution), 0, resolution - 1);
+      const cellY = clamp(Math.floor(local.z * resolution), 0, resolution - 1);
       const index = cellY * resolution + cellX;
       return (tile.mask.blocked[index >>> 3] & (1 << (index & 7))) === 0;
     }
@@ -189,7 +160,7 @@ export class Simulation {
     const substeps = Math.ceil(elapsed / MAX_SIMULATION_STEP);
     const step = elapsed / substeps;
     for (let substep = 0; substep < substeps; substep += 1) this.advanceAgents(step);
-    this.updateInstances();
+    this.emitDots();
   }
 
   private advanceAgents(step: number): void {
@@ -223,43 +194,7 @@ export class Simulation {
     }
   }
 
-  private updateInstances(): void {
-    const originX = this.camera.position.x;
-    const originZ = this.camera.position.z;
-    for (let i = 0; i < this.count; i += 1) {
-      const x = this.positions[i * 2] - originX;
-      const z = this.positions[i * 2 + 1] - originZ;
-      this.dummy.position.set(x, DOT_RADIUS, z);
-      this.dummy.rotation.y = this.headings[i];
-      this.dummy.scale.setScalar(1);
-      this.dummy.updateMatrix();
-      this.dots.setMatrixAt(i, this.dummy.matrix);
-
-      this.glowDummy.position.set(x, 0.035, z);
-      this.glowDummy.rotation.set(0, 0, 0);
-      this.glowDummy.scale.set(2.4, 1, 2.4);
-      this.glowDummy.updateMatrix();
-      this.glows.setMatrixAt(i, this.glowDummy.matrix);
-    }
-    this.dots.instanceMatrix.needsUpdate = true;
-    this.glows.instanceMatrix.needsUpdate = true;
-  }
-
-  private static makeGlowTexture(): THREE.CanvasTexture {
-    const resolution = 64;
-    const canvas = document.createElement('canvas');
-    canvas.width = resolution;
-    canvas.height = resolution;
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('Could not create dot glow texture');
-    const gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
-    gradient.addColorStop(0, 'rgba(255, 170, 130, 0.65)');
-    gradient.addColorStop(0.3, 'rgba(255, 110, 75, 0.28)');
-    gradient.addColorStop(1, 'rgba(255, 80, 50, 0)');
-    context.fillStyle = gradient;
-    context.fillRect(0, 0, resolution, resolution);
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    return texture;
+  private emitDots(): void {
+    this.emit('update:dot', { positions: this.positions, count: this.count });
   }
 }

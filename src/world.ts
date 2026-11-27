@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import type { CameraController } from './camera.ts';
-import { tilePosition, tileSpan, type TileCoordinate } from './utils.ts';
+import { tilePosition, tileSpan, worldPositionFromLngLat, type MapOrigin, type TileCoordinate } from './utils.ts';
 import type { DecodedTileData, LoadedTile } from './tiles.ts';
+import type { DotFrame } from './simulation.ts';
 
 interface RenderedTile extends TileCoordinate {
   key: string;
@@ -10,6 +10,8 @@ interface RenderedTile extends TileCoordinate {
   buildingVertexRanges: Uint32Array;
   buildingFaceRanges: Uint32Array;
 }
+
+const DOT_RADIUS = 0.22;
 
 /** Three.js renderer; the WebGL renderer frustum-culls active tile meshes automatically. */
 export class World {
@@ -30,7 +32,12 @@ export class World {
   private readonly hoverRaycaster = new THREE.Raycaster();
   private readonly hoverPointer = new THREE.Vector2();
   private readonly hoverColor = new THREE.Color('#ffd54f');
-  private cameraController: CameraController | null = null;
+  private readonly dotDummy = new THREE.Object3D();
+  private readonly glowDummy = new THREE.Object3D();
+  private dots: THREE.InstancedMesh | null = null;
+  private glows: THREE.InstancedMesh | null = null;
+  private dotFrame: DotFrame | null = null;
+  private mapOrigin: MapOrigin = { lng: 0, lat: 0 };
   private hoveredBuilding: { tileKey: string; index: number; originalColors: Float32Array } | null = null;
 
   constructor(root: HTMLElement) {
@@ -57,13 +64,30 @@ export class World {
     this.canvas.addEventListener('pointerdown', this.clearBuildingHover);
   }
 
-  updateCamera(camera: CameraController): void {
-    this.cameraController = camera;
+  updateView(distance: number): void {
+    this.camera.far = Math.max(5000, distance * 30);
+    this.camera.updateProjectionMatrix();
+    if (this.scene.fog instanceof THREE.Fog) {
+      this.scene.fog.near = distance * 5;
+      this.scene.fog.far = distance * 24;
+    }
+  }
+
+  setMapOrigin(origin: MapOrigin): void {
+    this.mapOrigin = origin;
     this.updateTilePositions();
+    if (this.dotFrame) this.updateDotInstances(this.dotFrame, origin);
+  }
+
+  updateDots(frame: DotFrame): void {
+    this.dotFrame = frame;
+    this.ensureDotMeshes(frame.count);
+    this.updateDotInstances(frame, this.mapOrigin);
   }
 
   resize(width: number, height: number): void {
-    this.cameraController?.resize(width, height);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.setSize(width, height);
   }
@@ -104,12 +128,81 @@ export class World {
   }
 
   render(): void {
-    const camera = this.cameraController;
-    if (this.scene.fog instanceof THREE.Fog && camera) {
-      this.scene.fog.near = camera.position.y * 5;
-      this.scene.fog.far = camera.position.y * 24;
-    }
     this.renderer.render(this.scene, this.camera);
+  }
+
+  private ensureDotMeshes(count: number): void {
+    if (this.dots?.count === count) return;
+    if (this.dots) this.scene.remove(this.dots);
+    if (this.glows) this.scene.remove(this.glows);
+    const dotMaterial = new THREE.MeshStandardMaterial({
+      color: '#ffad8f',
+      emissive: '#ff5938',
+      emissiveIntensity: 0.75,
+      roughness: 0.8,
+      toneMapped: false,
+    });
+    this.dots = new THREE.InstancedMesh(new THREE.SphereGeometry(DOT_RADIUS, 7, 5), dotMaterial, count);
+    this.dots.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.dots.frustumCulled = false;
+
+    const glowGeometry = new THREE.PlaneGeometry(1, 1);
+    glowGeometry.rotateX(-Math.PI / 2);
+    const glowMaterial = new THREE.MeshBasicMaterial({
+      map: World.makeGlowTexture(),
+      color: '#ff694e',
+      transparent: true,
+      opacity: 0.8,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    this.glows = new THREE.InstancedMesh(glowGeometry, glowMaterial, count);
+    this.glows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.glows.frustumCulled = false;
+    this.glows.renderOrder = 1;
+    this.scene.add(this.glows, this.dots);
+  }
+
+  private updateDotInstances(frame: DotFrame, origin: MapOrigin): void {
+    if (!this.dots || !this.glows) return;
+    const projectedOrigin = worldPositionFromLngLat(origin.lng, origin.lat);
+    for (let i = 0; i < frame.count; i += 1) {
+      const x = frame.positions[i * 2] - projectedOrigin.x;
+      const z = frame.positions[i * 2 + 1] - projectedOrigin.z;
+      this.dotDummy.position.set(x, DOT_RADIUS, z);
+      this.dotDummy.rotation.y = 0;
+      this.dotDummy.scale.setScalar(1);
+      this.dotDummy.updateMatrix();
+      this.dots.setMatrixAt(i, this.dotDummy.matrix);
+
+      this.glowDummy.position.set(x, 0.035, z);
+      this.glowDummy.rotation.set(0, 0, 0);
+      this.glowDummy.scale.set(2.4, 1, 2.4);
+      this.glowDummy.updateMatrix();
+      this.glows.setMatrixAt(i, this.glowDummy.matrix);
+    }
+    this.dots.instanceMatrix.needsUpdate = true;
+    this.glows.instanceMatrix.needsUpdate = true;
+  }
+
+  private static makeGlowTexture(): THREE.CanvasTexture {
+    const resolution = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = resolution;
+    canvas.height = resolution;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Could not create dot glow texture');
+    const gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gradient.addColorStop(0, 'rgba(255, 170, 130, 0.65)');
+    gradient.addColorStop(0.3, 'rgba(255, 110, 75, 0.28)');
+    gradient.addColorStop(1, 'rgba(255, 80, 50, 0)');
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, resolution, resolution);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
   }
 
   private disposeRenderedTile(tile: RenderedTile): void {
@@ -126,10 +219,8 @@ export class World {
   }
 
   private positionTile(tile: TileCoordinate, group: THREE.Group): void {
-    const camera = this.cameraController;
-    if (!camera) return;
-    const position = tilePosition(tile, camera.position);
-    group.position.set(position.x, position.y, position.z);
+    const position = tilePosition(tile, this.mapOrigin);
+    group.position.set(position.x, 0, position.z);
   }
 
   private makeFloorTexture(image: ImageBitmap): THREE.Texture {
@@ -142,7 +233,6 @@ export class World {
   }
 
   private makeTileGroup(decoded: DecodedTileData, zoom: number): THREE.Group {
-    const camera = this.cameraController!;
     const group = new THREE.Group();
     const span = tileSpan(zoom);
     const groundGeometry = new THREE.PlaneGeometry(span * 0.998, span * 0.998);

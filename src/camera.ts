@@ -1,108 +1,113 @@
-import * as THREE from 'three';
+import { Vector3 } from 'three';
+import { MapControls } from 'three/addons/controls/MapControls.js';
+import type { PerspectiveCamera } from 'three';
 import { TypedEmitter } from 'tiny-typed-emitter';
 
 export const DEFAULT_CAMERA_DISTANCE = 200;
-const CAMERA_PITCH = 1.0;
 const MIN_CAMERA_DISTANCE = 3;
 const MAX_CAMERA_DISTANCE = 900;
+const CAMERA_PITCH = 1.0;
+const DEFAULT_YAW = 0.25;
 
-/** Game-space camera focus and orbit distance; x/z lie on the map plane, y controls zoom. */
-export interface CameraPosition { x: number; y: number; z: number }
 export interface CameraEvents { update: (camera: CameraController) => void }
 
-/** Camera pose and input smoothing, independent of map projection and tile addressing. */
+/** MapControls-backed camera with a fixed pitch and a local Three.js-space target. */
 export class CameraController extends TypedEmitter<CameraEvents> {
-  private currentPosition: CameraPosition = { x: 0, y: DEFAULT_CAMERA_DISTANCE, z: 0 };
-  private targetPosition: CameraPosition = { x: 0, y: DEFAULT_CAMERA_DISTANCE, z: 0 };
-  private yaw = 0.25;
-  private desiredYaw = 0.25;
+  readonly controls: MapControls;
 
-  /** The Three.js perspective camera whose local pose is driven by this controller. */
-  constructor(readonly camera: THREE.PerspectiveCamera) {
+  constructor(readonly camera: PerspectiveCamera, domElement: HTMLElement) {
     super();
+    this.controls = new MapControls(camera, domElement);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.screenSpacePanning = false;
+    this.controls.minDistance = MIN_CAMERA_DISTANCE;
+    this.controls.maxDistance = MAX_CAMERA_DISTANCE;
+    this.controls.minPolarAngle = Math.PI / 2 - CAMERA_PITCH;
+    this.controls.maxPolarAngle = Math.PI / 2 - CAMERA_PITCH;
+    this.controls.target.set(0, 0, 0);
+    this.setCameraOffset(DEFAULT_CAMERA_DISTANCE, DEFAULT_YAW);
+    this.controls.update();
+    this.controls.addEventListener('change', this.handleControlsChange);
+    this.controls.addEventListener('start', this.handleControlsStart);
+    this.controls.addEventListener('end', this.handleControlsEnd);
   }
 
-  /** Current smoothed game-space position. */
-  get position(): Readonly<CameraPosition> { return this.currentPosition; }
-  /** Requested game-space position; used by utilities to load data ahead of camera easing. */
-  get desiredPosition(): Readonly<CameraPosition> { return this.targetPosition; }
-
-  setPosition(position: CameraPosition): void {
-    this.targetPosition = {
-      x: position.x,
-      y: THREE.MathUtils.clamp(position.y, MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE),
-      z: position.z,
-    };
+  get focus(): Readonly<{ x: number; z: number }> {
+    return { x: this.controls.target.x, z: this.controls.target.z };
   }
 
-  setDistance(distance: number): void {
-    this.targetPosition.y = THREE.MathUtils.clamp(distance, MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+  get distance(): number {
+    return this.camera.position.distanceTo(this.controls.target);
+  }
+
+  update(): void {
+    this.controls.update();
+  }
+
+  /** Move the map focus to a local position and restore the default view. */
+  focusAt(x: number, z: number, distance = DEFAULT_CAMERA_DISTANCE): void {
+    this.controls.target.set(x, 0, z);
+    this.setCameraOffset(distance, DEFAULT_YAW);
+    this.controls.update();
+    this.emit('update', this);
   }
 
   reset(): void {
-    this.desiredYaw = 0.25;
-    this.setDistance(DEFAULT_CAMERA_DISTANCE);
-  }
-
-  /** Pan by a local ground-plane delta in Three.js scene units. */
-  pan(deltaX: number, deltaZ: number): void {
-    this.targetPosition.x += deltaX;
-    this.targetPosition.z += deltaZ;
-  }
-
-  /** Orbit horizontally; camera pitch is fixed. */
-  orbit(deltaX: number): void {
-    this.desiredYaw -= deltaX * 0.0065;
-  }
-
-  zoom(deltaY: number): void {
-    this.setDistance(this.targetPosition.y * Math.exp(deltaY * 0.001));
+    this.focusAt(0, 0, DEFAULT_CAMERA_DISTANCE);
   }
 
   zoomByStep(direction: number): void {
-    this.setDistance(this.targetPosition.y * Math.exp(-direction * 0.25));
+    this.setDistance(this.distance * Math.exp(-direction * 0.25));
   }
 
   move(right: number, forward: number, dt: number): void {
     if (!right && !forward) return;
-    const cosYaw = Math.cos(this.desiredYaw);
-    const sinYaw = Math.sin(this.desiredYaw);
-    const speed = this.targetPosition.y * 1.08 * dt;
-    this.targetPosition.x += speed * (cosYaw * right - sinYaw * forward);
-    this.targetPosition.z += speed * (-sinYaw * right - cosYaw * forward);
+    const direction = this.camera.getWorldDirection(new Vector3()).setY(0).normalize();
+    const rightDirection = new Vector3(-direction.z, 0, direction.x).normalize();
+    const speed = this.distance * 1.08 * dt;
+    const deltaX = (rightDirection.x * right + direction.x * forward) * speed;
+    const deltaZ = (rightDirection.z * right + direction.z * forward) * speed;
+    this.controls.target.x += deltaX;
+    this.controls.target.z += deltaZ;
+    this.camera.position.x += deltaX;
+    this.camera.position.z += deltaZ;
+    this.controls.update();
   }
 
-  resize(width: number, height: number): void {
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
+  dispose(): void {
+    this.controls.removeEventListener('change', this.handleControlsChange);
+    this.controls.removeEventListener('start', this.handleControlsStart);
+    this.controls.removeEventListener('end', this.handleControlsEnd);
+    this.controls.domElement?.classList.remove('is-dragging');
+    this.controls.dispose();
   }
 
-  update(dt: number): void {
-    const previousPosition = this.camera.position.clone();
-    const previousFocus = { x: this.currentPosition.x, z: this.currentPosition.z };
-    const previousDistance = this.currentPosition.y;
-    const previousYaw = this.yaw;
-    const positionDamping = 1 - Math.exp(-14 * dt);
+  private setDistance(distance: number): void {
+    const nextDistance = Math.max(MIN_CAMERA_DISTANCE, Math.min(MAX_CAMERA_DISTANCE, distance));
+    const offset = this.camera.position.clone().sub(this.controls.target).normalize().multiplyScalar(nextDistance);
+    this.camera.position.copy(this.controls.target).add(offset);
+    this.controls.update();
+  }
 
-    this.currentPosition.x += (this.targetPosition.x - this.currentPosition.x) * positionDamping;
-    this.currentPosition.y += (this.targetPosition.y - this.currentPosition.y) * positionDamping;
-    this.currentPosition.z += (this.targetPosition.z - this.currentPosition.z) * positionDamping;
-    this.yaw += (this.desiredYaw - this.yaw) * (1 - Math.exp(-16 * dt));
-
-    const horizontal = Math.cos(CAMERA_PITCH) * this.currentPosition.y;
+  private setCameraOffset(distance: number, yaw: number): void {
+    const horizontal = Math.cos(CAMERA_PITCH) * distance;
     this.camera.position.set(
-      Math.sin(this.yaw) * horizontal,
-      Math.sin(CAMERA_PITCH) * this.currentPosition.y,
-      Math.cos(this.yaw) * horizontal,
+      this.controls.target.x + Math.sin(yaw) * horizontal,
+      this.controls.target.y + Math.sin(CAMERA_PITCH) * distance,
+      this.controls.target.z + Math.cos(yaw) * horizontal,
     );
-    this.camera.lookAt(0, 0, 0);
-    this.camera.far = Math.max(5000, this.currentPosition.y * 30);
-    this.camera.updateProjectionMatrix();
-
-    const focusChanged = this.currentPosition.x !== previousFocus.x || this.currentPosition.z !== previousFocus.z;
-    const positionChanged = this.camera.position.distanceToSquared(previousPosition) > 1e-12;
-    const zoomChanged = this.currentPosition.y !== previousDistance;
-    const orientationChanged = this.yaw !== previousYaw;
-    if (focusChanged || positionChanged || zoomChanged || orientationChanged) this.emit('update', this);
   }
+
+  private readonly handleControlsChange = (): void => {
+    this.emit('update', this);
+  };
+
+  private readonly handleControlsStart = (): void => {
+    this.controls.domElement?.classList.add('is-dragging');
+  };
+
+  private readonly handleControlsEnd = (): void => {
+    this.controls.domElement?.classList.remove('is-dragging');
+  };
 }

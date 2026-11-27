@@ -1,14 +1,16 @@
 import { Timer } from 'three';
 import { CameraController, DEFAULT_CAMERA_DISTANCE } from './camera.ts';
-import { CameraInput } from './inputs.ts';
+import { KeyboardInputs } from './inputs.ts';
 import { Simulation, type SimulationSpeed } from './simulation.ts';
 import { Tiles } from './tiles.ts';
 import { World } from './world.ts';
 import {
-  cameraPositionFromLngLat,
   DEFAULT_TILE_ZOOM_RANGE,
-  lngLatFromCamera,
-  xyzFromCamera,
+  lngLatFromLocalPosition,
+  tileZoomFromDistance,
+  worldPositionFromLngLat,
+  xyzFromLocalPosition,
+  type MapOrigin,
   type TileZoomRange,
 } from './utils.ts';
 
@@ -24,9 +26,10 @@ export class Game {
   private readonly root: HTMLElement;
   private world!: World;
   private camera!: CameraController;
-  private inputs!: CameraInput;
+  private inputs!: KeyboardInputs;
   private tiles!: Tiles;
   private simulation!: Simulation;
+  private mapOrigin: MapOrigin = cities['san-francisco'];
   private tileZoomRange: TileZoomRange = DEFAULT_TILE_ZOOM_RANGE;
   private activeTileKeys: ReadonlySet<string> | null = null;
   private readonly timer = new Timer();
@@ -45,24 +48,19 @@ export class Game {
 
     this.tiles = new Tiles();
     this.world = new World(this.root);
-    this.camera = new CameraController(this.world.camera);
-    this.inputs = new CameraInput(this.world.camera, this.root);
-    this.simulation = new Simulation(this.world.scene, this.camera);
-    this.world.updateCamera(this.camera);
+    this.camera = new CameraController(this.world.camera, this.world.canvas);
+    this.inputs = new KeyboardInputs();
+    this.simulation = new Simulation();
+    this.world.setMapOrigin(this.mapOrigin);
+    this.world.updateView(this.camera.distance);
 
     this.inputs.on('input:reset', () => this.camera.reset());
-    this.inputs.on('input:zoom', (z) => this.camera.zoom(z));
-    this.inputs.on('input:pan', ({ x, z }) => this.camera.pan(x, z));
-    this.inputs.on('input:orbit', (x) => this.camera.orbit(x));
-    this.inputs.on('input:move', (r, f, dt) => this.camera.move(r, f, dt));
+    this.inputs.on('input:zoomStep', (direction) => this.camera.zoomByStep(direction));
+    this.inputs.on('input:move', (right, forward, dt) => this.camera.move(right, forward, dt));
 
-    this.camera.on('update', (camera) => {
-      this.world.updateCamera(camera);
-      const tile = xyzFromCamera(camera, this.tileZoomRange);
-      const activeTileKeys = this.tiles.load(tile.x, tile.y, tile.z);
-      this.syncActiveTiles(activeTileKeys);
-      this.updateCoordinateReadout(lngLatFromCamera(camera));
-    });
+    this.simulation.on('update:dot', (frame) => this.world.updateDots(frame));
+
+    this.camera.on('update', () => this.updateCameraView());
     this.tiles.on('tile:ready', (tile) => {
       this.world.addTile(tile);
       this.simulation.addTile(tile);
@@ -79,16 +77,11 @@ export class Game {
     window.addEventListener('resize', () => this.world.resize(window.innerWidth, window.innerHeight));
 
     this.setCity('san-francisco');
-    const initialTile = xyzFromCamera(this.camera, this.tileZoomRange);
-    const initialTileKeys = this.tiles.load(initialTile.x, initialTile.y, initialTile.z);
-    this.syncActiveTiles(initialTileKeys);
 
     const maxZoom = await this.tiles.initialize();
     this.tileZoomRange = { minZoom: Math.min(13, maxZoom), maxZoom };
     this.simulation.setTileZoomRange(this.tileZoomRange);
-    const tile = xyzFromCamera(this.camera, this.tileZoomRange);
-    const tileKeys = this.tiles.load(tile.x, tile.y, tile.z);
-    this.syncActiveTiles(tileKeys);
+    this.updateCameraView();
     this.initialized = true;
   }
 
@@ -102,7 +95,7 @@ export class Game {
       this.timer.update(timestamp);
       const dt = Math.min(this.timer.getDelta(), 0.05);
       this.inputs.update(dt);
-      this.camera.update(dt);
+      this.camera.update();
       this.simulation.tick(dt);
       this.world.render();
     });
@@ -114,6 +107,17 @@ export class Game {
     this.world.renderer.setAnimationLoop(null);
     this.timer.disconnect();
     this.timer.reset();
+  }
+
+  private updateCameraView(): void {
+    this.world.updateView(this.camera.distance);
+    const focus = this.camera.focus;
+    const zoom = tileZoomFromDistance(this.camera.distance, this.world.camera.fov, this.tileZoomRange);
+    const tile = xyzFromLocalPosition(focus.x, focus.z, this.mapOrigin, zoom);
+    this.simulation.setTileZoom(tile.z);
+    const activeTileKeys = this.tiles.load(tile.x, tile.y, tile.z);
+    this.syncActiveTiles(activeTileKeys);
+    this.updateCoordinateReadout(lngLatFromLocalPosition(focus.x, focus.z, this.mapOrigin));
   }
 
   private syncActiveTiles(keys: ReadonlySet<string>): void {
@@ -140,20 +144,21 @@ export class Game {
   }
 
   private setCity(key: CityKey): void {
-    const city = cities[key];
-    const position = cameraPositionFromLngLat(city.lng, city.lat, DEFAULT_CAMERA_DISTANCE);
-    this.camera.setPosition(position);
-    this.simulation?.setCenter(position.x, position.z);
+    this.mapOrigin = cities[key];
+    this.world.setMapOrigin(this.mapOrigin);
+    const position = worldPositionFromLngLat(this.mapOrigin.lng, this.mapOrigin.lat);
+    this.simulation.setCenter(position.x, position.z);
+    this.camera.focusAt(0, 0, DEFAULT_CAMERA_DISTANCE);
     document.querySelectorAll<HTMLButtonElement>('.location-chip').forEach((button) => {
       const selected = button.dataset.location === key;
       button.classList.toggle('is-active', selected);
       if (selected) button.setAttribute('aria-current', 'location');
       else button.removeAttribute('aria-current');
     });
-    this.updateCoordinateReadout({ lng: city.lng, lat: city.lat });
+    this.updateCoordinateReadout(this.mapOrigin);
   }
 
-  private updateCoordinateReadout(coordinates: { lng: number; lat: number }): void {
+  private updateCoordinateReadout(coordinates: MapOrigin): void {
     const element = document.querySelector<HTMLElement>('#coordinates');
     if (!element) return;
     const latHemisphere = coordinates.lat >= 0 ? 'N' : 'S';
