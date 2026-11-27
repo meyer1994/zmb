@@ -1,6 +1,6 @@
 import { Timer } from 'three';
 
-import { CameraController, DEFAULT_CAMERA_DISTANCE } from './camera.ts';
+import { CameraController, type CameraOptions, DEFAULT_CAMERA_DISTANCE } from './camera.ts';
 import { KeyboardInputs, UIInputs } from './inputs.ts';
 import { Simulation } from './simulation.ts';
 import { Tiles } from './tiles.ts';
@@ -29,7 +29,7 @@ export class Game {
   private readonly root: HTMLElement;
   private world!: World;
   private camera!: CameraController;
-  private inputs!: KeyboardInputs;
+  private kbInputs!: KeyboardInputs;
   private uiInputs!: UIInputs;
   private tiles!: Tiles;
   private simulation!: Simulation;
@@ -48,7 +48,7 @@ export class Game {
   private running = false;
 
   /** Pass a CSS selector for the element that will contain the Three.js canvas. */
-  constructor(query: string) {
+  constructor(query: string, private readonly opts: CameraOptions = {}) {
     const root = document.querySelector<HTMLElement>(query);
     if (!root) throw new Error(`Game render container not found: ${query}`);
     this.root = root;
@@ -66,27 +66,26 @@ export class Game {
     this.world = new World(this.root);
     this.world.setStyle(this.mapStyle);
     this.simulation = new Simulation();
+    this.uiInputs = new UIInputs(); // buttons on the UI
+    this.kbInputs = new KeyboardInputs();
 
     // canvas is needed so we can listen for inputs on the canvas element
-    this.camera = new CameraController(this.world.camera, this.world.canvas);
-
-    this.uiInputs = new UIInputs(); // buttons on the UI
-    this.inputs = new KeyboardInputs();
+    this.camera = new CameraController(this.world.camera, this.world.canvas, this.opts);
 
     // set the map origin and update the view
     this.world.setMapOrigin(this.mapOrigin);
     this.world.updateView(this.camera.distance);
 
-    // hook inputs to actions
-    this.inputs.on('input:reset', () => this.camera.reset());
-    this.inputs.on('input:zoomStep', (direction) => this.camera.zoomByStep(direction));
-    this.inputs.on('input:move', (right, forward) => this.camera.setMovement(right, forward));
+    // hook keyboard inputs to actions
+    this.kbInputs.on('input:reset', () => this.camera.reset());
+    this.kbInputs.on('input:zoomStep', (direction) => this.camera.zoomByStep(direction));
+    this.kbInputs.on('input:move', (right, forward) => this.camera.setMovement(right, forward));
+    // hook UI inputs to actions
     this.uiInputs.on('input:simulationSpeed', (speed) => this.simulation.setSpeed(speed));
     this.uiInputs.on('input:mapStyle', (style) => this.setStyle(style));
 
     // hook simulation to the view
     this.simulation.on('update:dots', (frame) => this.world.updateDots(frame));
-
     // update view on camera update
     this.camera.on('update', () => this.updateCameraView());
 
@@ -124,7 +123,7 @@ export class Game {
     this.world.renderer.setAnimationLoop((timestamp) => {
       this.timer.update(timestamp);
       const dt = Math.min(this.timer.getDelta(), 0.05);
-      this.inputs.update();
+      this.kbInputs.update();
       this.camera.update(dt);
       this.simulation.tick(dt);
       this.world.render();

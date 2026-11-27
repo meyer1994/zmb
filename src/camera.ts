@@ -9,6 +9,13 @@ const MAX_CAMERA_DISTANCE = 900;
 const CAMERA_PITCH = 1.0;
 const DEFAULT_YAW = 0.25;
 
+export interface CameraOptions {
+  /** Closest camera-target distance in scene units (~20 m each; default 25 ≈ 500 m). Limits zooming in. */
+  minZoom?: number;
+  /** Farthest camera-target distance in scene units (~20 m each; default 900 ≈ 18 km). Limits zooming out. */
+  maxZoom?: number;
+}
+
 export interface CameraEvents { update: (camera: CameraController) => void }
 
 /** MapControls-backed camera with a fixed pitch and a local Three.js-space target. */
@@ -16,15 +23,19 @@ export class CameraController extends TypedEmitter<CameraEvents> {
   readonly controls: MapControls;
   private movementRight = 0;
   private movementForward = 0;
+  private readonly minZoom: number;
+  private readonly maxZoom: number;
 
-  constructor(readonly camera: PerspectiveCamera, domElement: HTMLElement) {
+  constructor(readonly camera: PerspectiveCamera, domElement: HTMLElement, opts: CameraOptions = {}) {
     super();
+    this.minZoom = Number.isFinite(opts.minZoom) ? Math.max(0.1, opts.minZoom!) : MIN_CAMERA_DISTANCE;
+    this.maxZoom = Number.isFinite(opts.maxZoom) ? Math.max(this.minZoom, opts.maxZoom!) : Math.max(this.minZoom, MAX_CAMERA_DISTANCE);
     this.controls = new MapControls(camera, domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.screenSpacePanning = false;
-    this.controls.minDistance = MIN_CAMERA_DISTANCE;
-    this.controls.maxDistance = MAX_CAMERA_DISTANCE;
+    this.controls.minDistance = this.minZoom;
+    this.controls.maxDistance = this.maxZoom;
     this.controls.minPolarAngle = Math.PI / 2 - CAMERA_PITCH;
     this.controls.maxPolarAngle = Math.PI / 2 - CAMERA_PITCH;
     this.controls.target.set(0, 0, 0);
@@ -90,14 +101,14 @@ export class CameraController extends TypedEmitter<CameraEvents> {
   }
 
   private setDistance(distance: number): void {
-    const nextDistance = Math.max(MIN_CAMERA_DISTANCE, Math.min(MAX_CAMERA_DISTANCE, distance));
+    const nextDistance = Math.max(this.minZoom, Math.min(this.maxZoom, distance));
     const offset = this.camera.position.clone().sub(this.controls.target).normalize().multiplyScalar(nextDistance);
     this.camera.position.copy(this.controls.target).add(offset);
     this.controls.update();
   }
 
   private setCameraOffset(distance: number, yaw: number): void {
-    const clampedDistance = Math.max(MIN_CAMERA_DISTANCE, Math.min(MAX_CAMERA_DISTANCE, distance));
+    const clampedDistance = Math.max(this.minZoom, Math.min(this.maxZoom, distance));
     const horizontal = Math.cos(CAMERA_PITCH) * clampedDistance;
     this.camera.position.set(
       this.controls.target.x + Math.sin(yaw) * horizontal,
