@@ -3,9 +3,10 @@ import type { TileCoordinate } from './utils.ts';
 
 export type { TileCoordinate } from './utils.ts';
 export interface FloorGeometryData { polygons: Float32Array[][] }
-export interface MeshGeometryData { positions: Float32Array; colors: Float32Array; indices: Uint32Array }
+export interface MeshGeometryData { positions: Float32Array; indices: Uint32Array }
 export interface BuildingGeometryData extends MeshGeometryData {
   normals: Float32Array;
+  heights: Float32Array;
   bounds: { center: [number, number, number]; radius: number };
   vertexRanges: Uint32Array;
   faceRanges: Uint32Array;
@@ -14,7 +15,6 @@ export interface BuildingGeometryData extends MeshGeometryData {
 export interface WalkabilityMask { resolution: number; blocked: Uint8Array }
 export interface DecodedTileData {
   buildings: BuildingGeometryData;
-  floorImage: ImageBitmap;
   walkability: WalkabilityMask;
   bridges: FloorGeometryData;
   streets: FloorGeometryData;

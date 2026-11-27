@@ -15,7 +15,7 @@ const PARK_BOUNDARY_CLASSES = new Set(['conservation', 'sustainable', 'national_
 interface TilePoint { x: number; y: number }
 interface PolygonRings { outer: TilePoint[]; holes: TilePoint[][] }
 interface FloorAccumulator { polygons: number[][][] }
-interface BuildingAccumulator { positions: number[]; colors: number[]; indices: number[] }
+interface BuildingAccumulator { positions: number[]; indices: number[] }
 interface TileDecodeContext { tileCount: number; tileSpan: number; latitude: number; metersToWorldScale: number }
 interface TransportationSurfaces { bridges: FloorGeometryData; streets: FloorGeometryData; paths: FloorGeometryData }
 type Point3 = [number, number, number];
@@ -91,16 +91,6 @@ function floorData(accumulator: FloorAccumulator): FloorGeometryData {
 }
 
 const WALKABILITY_RESOLUTION = 256;
-const FLOOR_BASE_COLOR = '#aeb99a';
-const FLOOR_COLORS = {
-  grass: '#668c52',
-  parks: '#87a968',
-  water: '#5791ad',
-  streets: '#777b78',
-  paths: '#c5b58f',
-  bridges: '#66696b',
-} as const;
-
 function pointInRing(x: number, y: number, ring: Float32Array): boolean {
   let inside = false;
   const count = ring.length / 2;
@@ -175,31 +165,6 @@ function makeWalkabilityMask(polygons: Float32Array[][], tileSpan: number): Walk
     }
   }
   return { resolution, blocked };
-}
-
-async function makeFloorImage(data: Pick<DecodedTileData, 'grass' | 'parks' | 'water' | 'streets' | 'paths' | 'bridges'>, span: number): Promise<ImageBitmap> {
-  const resolution = 512;
-  const canvas = new OffscreenCanvas(resolution, resolution);
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('Could not create tile floor canvas in worker');
-  context.fillStyle = FLOOR_BASE_COLOR;
-  context.fillRect(0, 0, resolution, resolution);
-  for (const layer of ['grass', 'parks', 'water', 'streets', 'paths', 'bridges'] as const) {
-    context.fillStyle = FLOOR_COLORS[layer];
-    for (const polygon of data[layer].polygons) {
-      context.beginPath();
-      for (const ring of polygon) {
-        if (ring.length < 6) continue;
-        context.moveTo((ring[0] / span) * resolution, (ring[1] / span) * resolution);
-        for (let index = 2; index < ring.length; index += 2) {
-          context.lineTo((ring[index] / span) * resolution, (ring[index + 1] / span) * resolution);
-        }
-        context.closePath();
-      }
-      context.fill('evenodd');
-    }
-  }
-  return createImageBitmap(canvas, { imageOrientation: 'flipY' });
 }
 
 function computeVertexNormals(positions: Float32Array, indices: Uint32Array): Float32Array {
@@ -291,7 +256,6 @@ function appendExtrudedPolygon(
   tileSpan: number,
   base: number,
   height: number,
-  color: [number, number, number],
   onPolygon: (vertexStart: number, vertexEnd: number, faceStart: number, faceEnd: number, rings: number[][][]) => void,
 ): void {
   for (const polygon of splitPolygonRings(rings)) {
@@ -319,7 +283,6 @@ function appendExtrudedPolygon(
       const x = flat[i];
       const z = flat[i + 1];
       accumulator.positions.push(x, base, z, x, topY, z);
-      accumulator.colors.push(...color, ...color);
     }
 
     for (let i = 0; i < triangles.length; i += 3) {
@@ -437,15 +400,15 @@ class TileDecoder {
     return {
       ...floor,
       buildings,
-      floorImage: await makeFloorImage(floor, context.tileSpan),
       walkability: makeWalkabilityMask([...buildings.footprints, ...water.polygons], context.tileSpan),
     };
   }
 
   private processBuildings(layer: VectorTileLayer | undefined, context: TileDecodeContext): BuildingGeometryData {
-    const accumulator: BuildingAccumulator = { positions: [], colors: [], indices: [] };
+    const accumulator: BuildingAccumulator = { positions: [], indices: [] };
     const vertexRanges: number[] = [];
     const faceRanges: number[] = [];
+    const heights: number[] = [];
     const footprints: Float32Array[][] = [];
     if (layer) {
       const extent = layer.extent || FALLBACK_EXTENT;
@@ -464,11 +427,10 @@ class TileDecoder {
         const baseMeters = Number.isFinite(rawBase) && rawBase > 0 ? rawBase : 0;
         const height = Math.max(0.15, Math.min(300, heightMeters - baseMeters) * context.metersToWorldScale * BUILDING_HEIGHT_EXAGGERATION);
         const base = Math.max(0, Math.min(300, baseMeters) * context.metersToWorldScale * BUILDING_HEIGHT_EXAGGERATION);
-        const heightTint = Math.min(1, height / 15);
-        const color: [number, number, number] = [0.83 - heightTint * 0.18, 0.76 - heightTint * 0.15, 0.66 - heightTint * 0.12];
-        appendExtrudedPolygon(accumulator, rings, extent, context.tileSpan, base, height, color, (vertexStart, vertexEnd, faceStart, faceEnd, polygonRings) => {
+        appendExtrudedPolygon(accumulator, rings, extent, context.tileSpan, base, height, (vertexStart, vertexEnd, faceStart, faceEnd, polygonRings) => {
           vertexRanges.push(vertexStart, vertexEnd);
           faceRanges.push(faceStart, faceEnd);
+          heights.push(height);
           footprints.push(polygonRings.map((ring) => new Float32Array(ring.flat())));
         });
       }
@@ -477,8 +439,8 @@ class TileDecoder {
     const indices = new Uint32Array(accumulator.indices);
     return {
       positions,
-      colors: new Float32Array(accumulator.colors),
       indices,
+      heights: new Float32Array(heights),
       normals: computeVertexNormals(positions, indices),
       bounds: computeBounds(positions),
       vertexRanges: new Uint32Array(vertexRanges),
@@ -559,10 +521,6 @@ const workerScope = self as unknown as {
 };
 
 function collectTransferables(value: unknown, transferables: Transferable[], seen: Set<ArrayBuffer>): void {
-  if (value instanceof ImageBitmap) {
-    transferables.push(value);
-    return;
-  }
   if (value instanceof ArrayBuffer) {
     if (!seen.has(value)) {
       seen.add(value);

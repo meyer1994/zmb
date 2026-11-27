@@ -51,10 +51,9 @@ export class Game {
   async init(): Promise<void> {
     if (this.initialized) return;
 
-    this.tiles = new Tiles();  // loads tiles by xyz
-    this.simulation = new Simulation();
-
+    this.tiles = new Tiles();
     this.world = new World(this.root);
+    this.simulation = new Simulation();
 
     // canvas is needed so we can listen for inputs on the canvas element
     this.camera = new CameraController(this.world.camera, this.world.canvas);

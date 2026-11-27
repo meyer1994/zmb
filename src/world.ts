@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { tilePosition, tileSpan, worldPositionFromLngLat, type MapOrigin, type TileCoordinate } from './utils.ts';
-import type { DecodedTileData, LoadedTile } from './tiles.ts';
+import type { BuildingGeometryData, DecodedTileData, LoadedTile } from './tiles.ts';
 import type { DotFrame } from './simulation.ts';
 
 interface RenderedTile extends TileCoordinate {
@@ -12,6 +12,35 @@ interface RenderedTile extends TileCoordinate {
 }
 
 const DOT_RADIUS = 0.22;
+
+export const WORLD_STYLE = {
+  background: '#dce3d5',
+  hemisphereSky: '#fff8e8',
+  hemisphereGround: '#718064',
+  sunlight: '#fff3dc',
+  floors: {
+    baseColor: '#aeb99a',
+    layerColors: {
+      grass: '#668c52',
+      parks: '#87a968',
+      water: '#5791ad',
+      streets: '#777b78',
+      paths: '#c5b58f',
+      bridges: '#66696b',
+    },
+  },
+  buildings: {
+    baseColor: [0.83, 0.76, 0.66] as const,
+    heightShade: [0.18, 0.15, 0.12] as const,
+    tintHeight: 15,
+  },
+  hoveredBuilding: '#ffd54f',
+  dots: {
+    body: '#ffad8f',
+    emissive: '#ff5938',
+    glow: '#ff694e',
+  },
+} as const;
 
 /** Three.js renderer; the WebGL renderer frustum-culls active tile meshes automatically. */
 export class World {
@@ -31,7 +60,7 @@ export class World {
   });
   private readonly hoverRaycaster = new THREE.Raycaster();
   private readonly hoverPointer = new THREE.Vector2();
-  private readonly hoverColor = new THREE.Color('#ffd54f');
+  private readonly hoverColor = new THREE.Color(WORLD_STYLE.hoveredBuilding);
   private readonly dotDummy = new THREE.Object3D();
   private readonly glowDummy = new THREE.Object3D();
   private dots: THREE.InstancedMesh | null = null;
@@ -41,8 +70,8 @@ export class World {
   private hoveredBuilding: { tileKey: string; index: number; originalColors: Float32Array } | null = null;
 
   constructor(root: HTMLElement) {
-    this.scene.background = new THREE.Color('#dce3d5');
-    this.scene.fog = new THREE.Fog('#dce3d5', 275, 1320);
+    this.scene.background = new THREE.Color(WORLD_STYLE.background);
+    this.scene.fog = new THREE.Fog(WORLD_STYLE.background, 275, 1320);
     this.camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 5000);
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
@@ -53,8 +82,8 @@ export class World {
     this.canvas = this.renderer.domElement;
     root.appendChild(this.canvas);
 
-    this.scene.add(new THREE.HemisphereLight('#fff8e8', '#718064', 2));
-    const sunlight = new THREE.DirectionalLight('#fff3dc', 2.2);
+    this.scene.add(new THREE.HemisphereLight(WORLD_STYLE.hemisphereSky, WORLD_STYLE.hemisphereGround, 2));
+    const sunlight = new THREE.DirectionalLight(WORLD_STYLE.sunlight, 2.2);
     sunlight.position.set(-120, 240, -150);
     this.scene.add(sunlight);
     this.scene.add(this.tileRoot);
@@ -136,8 +165,8 @@ export class World {
     if (this.dots) this.scene.remove(this.dots);
     if (this.glows) this.scene.remove(this.glows);
     const dotMaterial = new THREE.MeshStandardMaterial({
-      color: '#ffad8f',
-      emissive: '#ff5938',
+      color: WORLD_STYLE.dots.body,
+      emissive: WORLD_STYLE.dots.emissive,
       emissiveIntensity: 0.75,
       roughness: 0.8,
       toneMapped: false,
@@ -150,7 +179,7 @@ export class World {
     glowGeometry.rotateX(-Math.PI / 2);
     const glowMaterial = new THREE.MeshBasicMaterial({
       map: World.makeGlowTexture(),
-      color: '#ff694e',
+      color: WORLD_STYLE.dots.glow,
       transparent: true,
       opacity: 0.8,
       depthWrite: false,
@@ -223,11 +252,53 @@ export class World {
     group.position.set(position.x, 0, position.z);
   }
 
-  private makeFloorTexture(image: ImageBitmap): THREE.Texture {
-    const texture = new THREE.Texture(image);
+  private makeBuildingColors(buildings: BuildingGeometryData): Float32Array {
+    const colors = new Float32Array(buildings.positions.length);
+    const { baseColor, heightShade, tintHeight } = WORLD_STYLE.buildings;
+    for (let index = 0; index < buildings.heights.length; index += 1) {
+      const tint = Math.min(1, buildings.heights[index] / tintHeight);
+      const red = baseColor[0] - heightShade[0] * tint;
+      const green = baseColor[1] - heightShade[1] * tint;
+      const blue = baseColor[2] - heightShade[2] * tint;
+      const start = buildings.vertexRanges[index * 2];
+      const end = buildings.vertexRanges[index * 2 + 1];
+      for (let vertex = start; vertex < end; vertex += 1) {
+        const offset = vertex * 3;
+        colors[offset] = red;
+        colors[offset + 1] = green;
+        colors[offset + 2] = blue;
+      }
+    }
+    return colors;
+  }
+
+  private makeFloorTexture(decoded: DecodedTileData, span: number): THREE.Texture {
+    const resolution = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = resolution;
+    canvas.height = resolution;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Could not create tile floor canvas');
+    context.fillStyle = WORLD_STYLE.floors.baseColor;
+    context.fillRect(0, 0, resolution, resolution);
+    for (const layer of ['grass', 'parks', 'water', 'streets', 'paths', 'bridges'] as const) {
+      context.fillStyle = WORLD_STYLE.floors.layerColors[layer];
+      for (const polygon of decoded[layer].polygons) {
+        context.beginPath();
+        for (const ring of polygon) {
+          if (ring.length < 6) continue;
+          context.moveTo((ring[0] / span) * resolution, (ring[1] / span) * resolution);
+          for (let index = 2; index < ring.length; index += 2) {
+            context.lineTo((ring[index] / span) * resolution, (ring[index + 1] / span) * resolution);
+          }
+          context.closePath();
+        }
+        context.fill('evenodd');
+      }
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.flipY = false;
-    texture.needsUpdate = true;
     texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     return texture;
   }
@@ -237,7 +308,7 @@ export class World {
     const span = tileSpan(zoom);
     const groundGeometry = new THREE.PlaneGeometry(span * 0.998, span * 0.998);
     groundGeometry.rotateX(-Math.PI / 2);
-    const groundMaterial = new THREE.MeshStandardMaterial({ map: this.makeFloorTexture(decoded.floorImage), roughness: 1 });
+    const groundMaterial = new THREE.MeshStandardMaterial({ map: this.makeFloorTexture(decoded, span), roughness: 1 });
     const ground = new THREE.Mesh(groundGeometry, groundMaterial);
     ground.position.set(span / 2, -0.02, span / 2);
     ground.userData.ownsMaterial = true;
@@ -247,7 +318,7 @@ export class World {
     if (decoded.buildings.positions.length) {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(decoded.buildings.positions, 3));
-      geometry.setAttribute('color', new THREE.BufferAttribute(decoded.buildings.colors, 3));
+      geometry.setAttribute('color', new THREE.BufferAttribute(this.makeBuildingColors(decoded.buildings), 3));
       geometry.setAttribute('normal', new THREE.BufferAttribute(decoded.buildings.normals, 3));
       geometry.setIndex(new THREE.BufferAttribute(decoded.buildings.indices, 1));
       geometry.boundingSphere = new THREE.Sphere(
