@@ -33,9 +33,13 @@ export class Game {
   private tiles!: Tiles;
   private simulation!: Simulation;
   private mapOrigin: MapOrigin = cities['san-francisco'];
+  private cityKey: CityKey = 'san-francisco';
   private mapStyle: WorldStyleName | WorldStyle = 'default';
   private tileZoomRange: TileZoomRange = DEFAULT_TILE_ZOOM_RANGE;
-  private activeTileKeys: ReadonlySet<string> | null = null;
+  private targetTileKeys = new Set<string>();
+  private displayedTileKeys = new Set<string>();
+  private activeTileKeys = new Set<string>();
+  private readonly loadedTileKeys = new Set<string>();
   private readonly requestedTileKeys = new Set<string>();
   private tilesReady = false;
   private readonly timer = new Timer();
@@ -86,9 +90,12 @@ export class Game {
     this.camera.on('update', () => this.updateCameraView());
 
     this.tiles.on('tile:ready', (tile) => {
-      if (!this.activeTileKeys?.has(tile.key)) return;
+      this.requestedTileKeys.delete(tile.key);
+      if (!this.activeTileKeys.has(tile.key)) return;
       this.world.addTile(tile);
       this.simulation.addTile(tile);
+      this.loadedTileKeys.add(tile.key);
+      this.commitTileSetIfReady();
     });
 
     document.querySelectorAll<HTMLButtonElement>('.location-chip').forEach((button) => {
@@ -142,7 +149,7 @@ export class Game {
     if (this.tilesReady) {
       for (const tile of tiles) {
         const key = this.tileKey(tile);
-        if (this.requestedTileKeys.has(key)) continue;
+        if (this.loadedTileKeys.has(key) || this.requestedTileKeys.has(key)) continue;
         this.requestedTileKeys.add(key);
         this.tiles.load(tile.x, tile.y, tile.z);
       }
@@ -151,13 +158,28 @@ export class Game {
   }
 
   private syncActiveTiles(keys: ReadonlySet<string>): void {
-    if (this.activeTileKeys?.size === keys.size && [...keys].every((key) => this.activeTileKeys?.has(key))) return;
-    this.activeTileKeys = keys;
-    for (const key of this.requestedTileKeys) {
-      if (!keys.has(key)) this.requestedTileKeys.delete(key);
+    if (this.targetTileKeys.size === keys.size && [...keys].every((key) => this.targetTileKeys.has(key))) return;
+    this.targetTileKeys = new Set(keys);
+    this.applyActiveTileKeys(new Set([...this.displayedTileKeys, ...this.targetTileKeys]));
+    this.commitTileSetIfReady();
+  }
+
+  private commitTileSetIfReady(): void {
+    if (![...this.targetTileKeys].every((key) => this.loadedTileKeys.has(key))) return;
+    this.displayedTileKeys = new Set(this.targetTileKeys);
+    this.applyActiveTileKeys(this.displayedTileKeys);
+  }
+
+  private applyActiveTileKeys(keys: ReadonlySet<string>): void {
+    this.activeTileKeys = new Set(keys);
+    for (const key of this.loadedTileKeys) {
+      if (!this.activeTileKeys.has(key)) this.loadedTileKeys.delete(key);
     }
-    this.world.setActiveTileKeys(keys);
-    this.simulation.setActiveTileKeys(keys);
+    for (const key of this.requestedTileKeys) {
+      if (!this.activeTileKeys.has(key)) this.requestedTileKeys.delete(key);
+    }
+    this.world.setActiveTileKeys(this.activeTileKeys);
+    this.simulation.setActiveTileKeys(this.activeTileKeys);
   }
 
   private tilesAround(center: TileCoordinate): TileCoordinate[] {
@@ -176,6 +198,13 @@ export class Game {
   }
 
   private setCity(key: CityKey): void {
+    if (key !== this.cityKey) {
+      this.targetTileKeys.clear();
+      this.displayedTileKeys.clear();
+      this.loadedTileKeys.clear();
+      this.applyActiveTileKeys(new Set());
+      this.cityKey = key;
+    }
     this.mapOrigin = cities[key];
     this.world.setMapOrigin(this.mapOrigin);
     const position = worldPositionFromLngLat(this.mapOrigin.lng, this.mapOrigin.lat);
