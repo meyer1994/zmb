@@ -1,5 +1,11 @@
 # Agent Guide
 
+## From user (dont edit)
+
+- you are talking with someone who is already familiar with the project
+- assume the user knows what you are talking about, to avoid unecessary explanations
+- ALWAYS keep your messages brief, unless told to explain more
+
 ## Commands
 
 ```sh
