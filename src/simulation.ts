@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { LRUCache } from 'lru-cache';
 import type { CameraPosition } from './camera.ts';
 import { tileLocalPosition, tileZoomFromDistance, xyzFromGamePosition, type TileZoomRange } from './utils.ts';
 import type { LoadedTile, WalkabilityMask } from './tiles.ts';
@@ -26,7 +25,7 @@ export class Simulation {
   private readonly headings: Float32Array;
   private readonly speeds: Float32Array;
   private readonly turnTimers: Float32Array;
-  private readonly walkabilityTiles = new LRUCache<string, WalkabilityTile>({ max: 1024 });
+  private readonly walkabilityTiles = new Map<string, WalkabilityTile>();
   private tileZoomRange: TileZoomRange = { minZoom: 13, maxZoom: 14 };
   private startedAt: number | null = null;
   private completedSteps = 0;
@@ -113,11 +112,15 @@ export class Simulation {
     this.updateInstances();
   }
 
-  addTile(tile: LoadedTile): void {
-    if (this.walkabilityTiles.has(tile.key)) {
-      this.walkabilityTiles.get(tile.key);
-      return;
+  setActiveTileKeys(keys: Iterable<string>): void {
+    const activeKeys = new Set(keys);
+    for (const key of this.walkabilityTiles.keys()) {
+      if (!activeKeys.has(key)) this.walkabilityTiles.delete(key);
     }
+  }
+
+  addTile(tile: LoadedTile): void {
+    if (this.walkabilityTiles.has(tile.key)) return;
     this.walkabilityTiles.set(tile.key, { key: tile.key, x: tile.x, y: tile.y, z: tile.z, mask: tile.data.walkability });
     this.relocateInvalidDots();
   }

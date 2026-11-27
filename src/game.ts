@@ -28,6 +28,7 @@ export class Game {
   private tiles!: Tiles;
   private simulation!: Simulation;
   private tileZoomRange: TileZoomRange = DEFAULT_TILE_ZOOM_RANGE;
+  private activeTileKeys: ReadonlySet<string> | null = null;
   private readonly timer = new Timer();
   private initialized = false;
   private running = false;
@@ -58,7 +59,8 @@ export class Game {
     this.camera.on('update', (camera) => {
       this.world.updateCamera(camera);
       const tile = xyzFromCamera(camera, this.tileZoomRange);
-      this.tiles.load(tile.x, tile.y, tile.z);
+      const activeTileKeys = this.tiles.load(tile.x, tile.y, tile.z);
+      this.syncActiveTiles(activeTileKeys);
       this.updateCoordinateReadout(lngLatFromCamera(camera));
     });
     this.tiles.on('tile:ready', (tile) => {
@@ -78,13 +80,15 @@ export class Game {
 
     this.setCity('san-francisco');
     const initialTile = xyzFromCamera(this.camera, this.tileZoomRange);
-    this.tiles.load(initialTile.x, initialTile.y, initialTile.z);
+    const initialTileKeys = this.tiles.load(initialTile.x, initialTile.y, initialTile.z);
+    this.syncActiveTiles(initialTileKeys);
 
     const maxZoom = await this.tiles.initialize();
     this.tileZoomRange = { minZoom: Math.min(13, maxZoom), maxZoom };
     this.simulation.setTileZoomRange(this.tileZoomRange);
     const tile = xyzFromCamera(this.camera, this.tileZoomRange);
-    this.tiles.load(tile.x, tile.y, tile.z);
+    const tileKeys = this.tiles.load(tile.x, tile.y, tile.z);
+    this.syncActiveTiles(tileKeys);
     this.initialized = true;
   }
 
@@ -110,6 +114,13 @@ export class Game {
     this.world.renderer.setAnimationLoop(null);
     this.timer.disconnect();
     this.timer.reset();
+  }
+
+  private syncActiveTiles(keys: ReadonlySet<string>): void {
+    if (keys === this.activeTileKeys) return;
+    this.activeTileKeys = keys;
+    this.world.setActiveTileKeys(keys);
+    this.simulation.setActiveTileKeys(keys);
   }
 
   private bindSimulationSpeedControls(): void {

@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { LRUCache } from 'lru-cache';
 import type { CameraController } from './camera.ts';
 import { tilePosition, tileSpan, type TileCoordinate } from './utils.ts';
 import type { DecodedTileData, LoadedTile } from './tiles.ts';
@@ -12,9 +11,7 @@ interface RenderedTile extends TileCoordinate {
   buildingFaceRanges: Uint32Array;
 }
 
-const GPU_TILE_CACHE_SIZE = 128;
-
-/** Three.js renderer; the WebGL renderer frustum-culls cached tile meshes automatically. */
+/** Three.js renderer; the WebGL renderer frustum-culls active tile meshes automatically. */
 export class World {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
@@ -22,7 +19,8 @@ export class World {
   readonly canvas: HTMLCanvasElement;
 
   private readonly tileRoot = new THREE.Group();
-  private readonly tileGroups: LRUCache<string, RenderedTile>;
+  private readonly tileGroups = new Map<string, RenderedTile>();
+  private activeTileKeys = new Set<string>();
   private readonly buildingMaterial = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     roughness: 0.92,
@@ -46,10 +44,6 @@ export class World {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.1;
     this.canvas = this.renderer.domElement;
-    this.tileGroups = new LRUCache<string, RenderedTile>({
-      max: GPU_TILE_CACHE_SIZE,
-      dispose: (tile) => this.disposeRenderedTile(tile),
-    });
     root.appendChild(this.canvas);
 
     this.scene.add(new THREE.HemisphereLight('#fff8e8', '#718064', 2));
@@ -74,9 +68,16 @@ export class World {
     this.renderer.setSize(width, height);
   }
 
+  setActiveTileKeys(keys: Iterable<string>): void {
+    const nextKeys = new Set(keys);
+    for (const key of this.tileGroups.keys()) {
+      if (!nextKeys.has(key)) this.removeTile(key);
+    }
+    this.activeTileKeys = nextKeys;
+  }
+
   addTile(tile: LoadedTile): void {
-    const cached = this.tileGroups.get(tile.key);
-    if (cached) return;
+    if (!this.activeTileKeys.has(tile.key) || this.tileGroups.has(tile.key)) return;
     const group = this.makeTileGroup(tile.data, tile.z);
     this.positionTile(tile, group);
     const buildingMesh = group.userData.buildingMesh as THREE.Mesh | undefined;
@@ -93,6 +94,13 @@ export class World {
     };
     this.tileGroups.set(tile.key, rendered);
     this.tileRoot.add(group);
+  }
+
+  removeTile(key: string): void {
+    const tile = this.tileGroups.get(key);
+    if (!tile) return;
+    this.tileGroups.delete(key);
+    this.disposeRenderedTile(tile);
   }
 
   render(): void {

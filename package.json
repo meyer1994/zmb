@@ -14,7 +14,6 @@
     "@mapbox/vector-tile": "^3.0.0",
     "earcut": "^3.2.4",
     "events": "^3.3.0",
-    "lru-cache": "^11.5.3",
     "pbf": "^5.2.0",
     "simplify-js": "^1.2.4",
     "three": "^0.187.0",

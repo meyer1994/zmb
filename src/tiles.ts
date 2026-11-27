@@ -1,5 +1,4 @@
 import earcut, { flatten as flattenRings } from 'earcut';
-import { LRUCache } from 'lru-cache';
 import { TypedEmitter } from 'tiny-typed-emitter';
 import { EARTH_CIRCUMFERENCE, WORLD_SCALE, type TileCoordinate } from './utils.ts';
 import simplify from 'simplify-js';
@@ -576,10 +575,10 @@ export class TileDecoder {
   }
 }
 
-const TILE_STREAM_CONFIG = { maxConcurrentDownloads: 6, maxCacheSize: 1024, maxCacheBytes: 512 * 1024 * 1024, minBuildingZoom: 13, maxBuildingZoom: 14, tileBufferRadius: 3 };
+const TILE_STREAM_CONFIG = { maxConcurrentDownloads: 6, minBuildingZoom: 13, maxBuildingZoom: 14, tileBufferRadius: 3 };
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 
-/** Streams tiles through a decode worker and emits each cached tile as it becomes ready. */
+/** Streams requested tiles through a decode worker and emits them when ready. */
 export class Tiles extends TypedEmitter<TilesEvents> {
   private readonly worker: Worker;
   private nextDecodeId = 1;
@@ -587,7 +586,6 @@ export class Tiles extends TypedEmitter<TilesEvents> {
     resolve: (data: DecodedTileData) => void;
     reject: (error: Error) => void;
   }>();
-  private readonly cache: LRUCache<string, LoadedTile>;
   private readonly inflight = new Set<string>();
   private readonly queuedKeys = new Set<string>();
   private readonly queue: TileCoordinate[] = [];
@@ -603,29 +601,24 @@ export class Tiles extends TypedEmitter<TilesEvents> {
 
   constructor() {
     super();
-    this.cache = new LRUCache<string, LoadedTile>({
-      max: TILE_STREAM_CONFIG.maxCacheSize,
-      maxSize: TILE_STREAM_CONFIG.maxCacheBytes,
-      sizeCalculation: (tile) => this.estimateTileBytes(tile),
-    });
     this.worker = new Worker(new URL('./tiles.worker.ts', import.meta.url), { type: 'module' });
     this.worker.addEventListener('message', this.handleDecodeResult);
     this.worker.addEventListener('error', this.handleWorkerError);
   }
 
   /** Load a fixed tile buffer around the supplied XYZ center, clamping zoom to the source range. */
-  load(x: number, y: number, z: number): void {
+  load(x: number, y: number, z: number): ReadonlySet<string> {
     this.setCenterTile(x, y, z);
-    this.updateWantedTiles();
+    return this.updateWantedTiles();
   }
 
   async initialize(): Promise<number> {
-    const styleResponse = await fetch('https://tiles.openfreemap.org/styles/liberty');
+    const styleResponse = await fetch('https://tiles.openfreemap.org/styles/liberty', { cache: 'no-store' });
     if (!styleResponse.ok) throw new Error(`Style request failed (${styleResponse.status})`);
     const style = await styleResponse.json() as { sources: Record<string, { type?: string; url?: string }> };
     const source = Object.values(style.sources).find((candidate) => candidate.type === 'vector' && candidate.url);
     if (!source?.url) throw new Error('No vector tile source found');
-    const metadataResponse = await fetch(source.url);
+    const metadataResponse = await fetch(source.url, { cache: 'no-store' });
     if (!metadataResponse.ok) throw new Error(`Tile metadata request failed (${metadataResponse.status})`);
     const metadata = await metadataResponse.json() as { tiles?: string[]; maxzoom?: number };
     if (!metadata.tiles?.length) throw new Error('No vector tile URLs found');
@@ -637,31 +630,16 @@ export class Tiles extends TypedEmitter<TilesEvents> {
     this.setCenterTile(this.centerTile.x, this.centerTile.y, this.centerTile.z);
     this.ready = true;
     this.lastStreamKey = '';
-    this.updateWantedTiles(true);
     return this.sourceMaxZoom;
-  }
-
-  private estimateTileBytes(tile: LoadedTile): number {
-    const measure = (value: unknown): number => {
-      if (value instanceof ImageBitmap) return value.width * value.height * 4;
-      if (ArrayBuffer.isView(value)) return value.byteLength;
-      if (Array.isArray(value)) return value.reduce((sum, item) => sum + measure(item), 0);
-      if (value && typeof value === 'object') return Object.values(value).reduce((sum, item) => sum + measure(item), 0);
-      return 0;
-    };
-    return Math.max(1, measure(tile.data));
   }
 
   private tileKey(tile: TileCoordinate): string { return `${tile.z}/${tile.x}/${tile.y}`; }
 
-  private updateWantedTiles(force = false): void {
-    if (!this.ready) return;
+  private updateWantedTiles(): ReadonlySet<string> {
     const center = this.centerTile;
     const radius = TILE_STREAM_CONFIG.tileBufferRadius;
     const streamKey = `${this.sourceZoom}/${center.x}/${center.y}/${radius}`;
-    if (!force && streamKey === this.lastStreamKey) return;
-    this.lastStreamKey = streamKey;
-
+    if (streamKey === this.lastStreamKey) return this.desiredKeys;
     const count = 2 ** this.sourceZoom;
     const wanted = new Map<string, TileCoordinate>();
     for (let y = Math.max(0, center.y - radius); y <= Math.min(count - 1, center.y + radius); y += 1) {
@@ -670,27 +648,27 @@ export class Tiles extends TypedEmitter<TilesEvents> {
         wanted.set(this.tileKey(tile), tile);
       }
     }
-    this.desiredKeys = new Set(wanted.keys());
+    const wantedKeys = new Set(wanted.keys());
+    this.lastStreamKey = streamKey;
+    this.desiredKeys = wantedKeys;
     for (const key of [...this.queuedKeys]) {
       if (!this.desiredKeys.has(key)) this.queuedKeys.delete(key);
     }
     for (let index = this.queue.length - 1; index >= 0; index -= 1) {
       if (!this.queuedKeys.has(this.tileKey(this.queue[index]))) this.queue.splice(index, 1);
     }
-    const nearestFirst = [...wanted.values()].sort((a, b) =>
-      Math.hypot(a.x - center.x, a.y - center.y) - Math.hypot(b.x - center.x, b.y - center.y));
-    for (const tile of nearestFirst) {
-      const key = this.tileKey(tile);
-      const cached = this.cache.get(key);
-      if (cached) {
-        this.emit('tile:ready', cached);
-        continue;
+    if (this.ready) {
+      const nearestFirst = [...wanted.values()].sort((a, b) =>
+        Math.hypot(a.x - center.x, a.y - center.y) - Math.hypot(b.x - center.x, b.y - center.y));
+      for (const tile of nearestFirst) {
+        const key = this.tileKey(tile);
+        if (this.inflight.has(key) || this.queuedKeys.has(key)) continue;
+        this.queue.push(tile);
+        this.queuedKeys.add(key);
       }
-      if (this.inflight.has(key) || this.queuedKeys.has(key)) continue;
-      this.queue.push(tile);
-      this.queuedKeys.add(key);
+      this.pumpQueue();
     }
-    this.pumpQueue();
+    return wantedKeys;
   }
 
   private decodeInWorker(bytes: ArrayBuffer, tile: TileCoordinate): Promise<DecodedTileData> {
@@ -726,7 +704,7 @@ export class Tiles extends TypedEmitter<TilesEvents> {
     const count = 2 ** tile.z;
     const x = ((tile.x % count) + count) % count;
     const url = this.tileTemplate.replace('{z}', String(tile.z)).replace('{x}', String(x)).replace('{y}', String(tile.y));
-    const response = await fetch(url);
+    const response = await fetch(url, { cache: 'no-store' });
     if (!response.ok) throw new Error(`Tile request failed (${response.status})`);
     return response.arrayBuffer();
   }
@@ -736,28 +714,35 @@ export class Tiles extends TypedEmitter<TilesEvents> {
       const tile = this.queue.shift()!;
       const key = this.tileKey(tile);
       this.queuedKeys.delete(key);
-      if (!this.desiredKeys.has(key) || this.inflight.has(key) || this.cache.has(key)) continue;
+      if (!this.desiredKeys.has(key) || this.inflight.has(key)) continue;
       this.inflight.add(key);
       this.activeDownloads += 1;
-      void this.loadTile(tile).catch((cause: unknown) => {
+      let cancelled = false;
+      void this.loadTile(tile).then((loaded) => {
+        cancelled = !loaded;
+      }).catch((cause: unknown) => {
         console.warn(`Could not fetch/decode tile ${this.tileKey(tile)}`, cause);
       }).finally(() => {
         this.inflight.delete(key);
         this.activeDownloads -= 1;
+        if (cancelled && this.desiredKeys.has(key) && !this.queuedKeys.has(key)) {
+          this.queue.push(tile);
+          this.queuedKeys.add(key);
+        }
         this.pumpQueue();
       });
     }
   }
 
-  private async loadTile(tile: TileCoordinate): Promise<void> {
+  private async loadTile(tile: TileCoordinate): Promise<boolean> {
     const key = this.tileKey(tile);
     const bytes = await this.download(tile);
-    if (!this.desiredKeys.has(key)) return;
+    if (!this.desiredKeys.has(key)) return false;
     const data = await this.decodeInWorker(bytes, tile);
-    if (!this.desiredKeys.has(key)) return;
+    if (!this.desiredKeys.has(key)) return false;
     const loaded: LoadedTile = { ...tile, key, data };
-    this.cache.set(key, loaded);
     this.emit('tile:ready', loaded);
+    return true;
   }
 
   private setCenterTile(x: number, y: number, requestedZoom: number): void {
