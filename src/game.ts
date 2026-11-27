@@ -3,7 +3,7 @@ import { CameraController, DEFAULT_CAMERA_DISTANCE } from './camera.ts';
 import { KeyboardInputs, UIInputs } from './inputs.ts';
 import { Simulation } from './simulation.ts';
 import { Tiles } from './tiles.ts';
-import { World } from './world.ts';
+import { World, type WorldStyle, type WorldStyleName } from './world.ts';
 import {
   DEFAULT_TILE_ZOOM_RANGE,
   lngLatFromLocalPosition,
@@ -33,6 +33,7 @@ export class Game {
   private tiles!: Tiles;
   private simulation!: Simulation;
   private mapOrigin: MapOrigin = cities['san-francisco'];
+  private mapStyle: WorldStyleName | WorldStyle = 'default';
   private tileZoomRange: TileZoomRange = DEFAULT_TILE_ZOOM_RANGE;
   private activeTileKeys: ReadonlySet<string> | null = null;
   private readonly requestedTileKeys = new Set<string>();
@@ -48,11 +49,17 @@ export class Game {
     this.root = root;
   }
 
+  setStyle(style: WorldStyleName | WorldStyle): void {
+    this.mapStyle = style;
+    if (this.initialized) this.world.setStyle(style);
+  }
+
   async init(): Promise<void> {
     if (this.initialized) return;
 
     this.tiles = new Tiles();
     this.world = new World(this.root);
+    this.world.setStyle(this.mapStyle);
     this.simulation = new Simulation();
 
     // canvas is needed so we can listen for inputs on the canvas element
@@ -70,6 +77,7 @@ export class Game {
     this.inputs.on('input:zoomStep', (direction) => this.camera.zoomByStep(direction));
     this.inputs.on('input:move', (right, forward) => this.camera.setMovement(right, forward));
     this.uiInputs.on('input:simulationSpeed', (speed) => this.simulation.setSpeed(speed));
+    this.uiInputs.on('input:mapStyle', (style) => this.setStyle(style));
 
     // hook simulation to the view
     this.simulation.on('update:dot', (frame) => this.world.updateDots(frame));

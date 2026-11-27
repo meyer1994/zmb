@@ -9,38 +9,83 @@ interface RenderedTile extends TileCoordinate {
   buildingMesh: THREE.Mesh | null;
   buildingVertexRanges: Uint32Array;
   buildingFaceRanges: Uint32Array;
+  data: DecodedTileData;
 }
 
 const DOT_RADIUS = 0.22;
 
-export const WORLD_STYLE = {
-  background: '#dce3d5',
-  hemisphereSky: '#fff8e8',
-  hemisphereGround: '#718064',
-  sunlight: '#fff3dc',
+export interface WorldStyle {
+  background: string;
+  hemisphereSky: string;
+  hemisphereGround: string;
+  sunlight: string;
   floors: {
-    baseColor: '#aeb99a',
-    layerColors: {
-      grass: '#668c52',
-      parks: '#87a968',
-      water: '#5791ad',
-      streets: '#777b78',
-      paths: '#c5b58f',
-      bridges: '#66696b',
-    },
-  },
+    baseColor: string;
+    layerColors: Record<'grass' | 'parks' | 'water' | 'streets' | 'paths' | 'bridges', string>;
+  };
   buildings: {
-    baseColor: [0.83, 0.76, 0.66] as const,
-    heightShade: [0.18, 0.15, 0.12] as const,
-    tintHeight: 15,
+    baseColor: readonly [number, number, number];
+    heightShade: readonly [number, number, number];
+    tintHeight: number;
+  };
+  hoveredBuilding: string;
+  dots: { body: string; emissive: string; glow: string };
+}
+
+export const WORLD_STYLES = {
+  default: {
+    background: '#dce3d5',
+    hemisphereSky: '#fff8e8',
+    hemisphereGround: '#718064',
+    sunlight: '#fff3dc',
+    floors: {
+      baseColor: '#aeb99a',
+      layerColors: {
+        grass: '#668c52', parks: '#87a968', water: '#5791ad',
+        streets: '#777b78', paths: '#c5b58f', bridges: '#66696b',
+      },
+    },
+    buildings: { baseColor: [0.83, 0.76, 0.66], heightShade: [0.18, 0.15, 0.12], tintHeight: 15 },
+    hoveredBuilding: '#ffd54f',
+    dots: { body: '#ffad8f', emissive: '#ff5938', glow: '#ff694e' },
   },
-  hoveredBuilding: '#ffd54f',
-  dots: {
-    body: '#ffad8f',
-    emissive: '#ff5938',
-    glow: '#ff694e',
+  midnight: {
+    background: '#17212b',
+    hemisphereSky: '#9cb2c3',
+    hemisphereGround: '#29353b',
+    sunlight: '#c6d5e3',
+    floors: {
+      baseColor: '#354047',
+      layerColors: {
+        grass: '#48614f', parks: '#587653', water: '#315d78',
+        streets: '#596168', paths: '#80765f', bridges: '#72777a',
+      },
+    },
+    buildings: { baseColor: [0.58, 0.64, 0.68], heightShade: [0.20, 0.23, 0.25], tintHeight: 20 },
+    hoveredBuilding: '#ffd166',
+    dots: { body: '#ffbc8a', emissive: '#ff714f', glow: '#ff825f' },
   },
-} as const;
+  parchment: {
+    background: '#e9dfc8',
+    hemisphereSky: '#fff3d7',
+    hemisphereGround: '#8b8069',
+    sunlight: '#fff0d0',
+    floors: {
+      baseColor: '#d4c6a5',
+      layerColors: {
+        grass: '#9ca477', parks: '#b3ad78', water: '#83a6a3',
+        streets: '#a59b88', paths: '#c9ad7c', bridges: '#918b7e',
+      },
+    },
+    buildings: { baseColor: [0.87, 0.79, 0.63], heightShade: [0.20, 0.17, 0.12], tintHeight: 18 },
+    hoveredBuilding: '#d65a35',
+    dots: { body: '#e87955', emissive: '#c84b31', glow: '#e46a4c' },
+  },
+} satisfies Record<string, WorldStyle>;
+
+export type WorldStyleName = keyof typeof WORLD_STYLES;
+/** Backwards-compatible export for the original palette, now the default preset. */
+export const WORLD_STYLE = WORLD_STYLES.default;
 
 /** Three.js renderer; the WebGL renderer frustum-culls active tile meshes automatically. */
 export class World {
@@ -52,6 +97,9 @@ export class World {
   private readonly tileRoot = new THREE.Group();
   private readonly tileGroups = new Map<string, RenderedTile>();
   private activeTileKeys = new Set<string>();
+  private style: WorldStyle = WORLD_STYLE;
+  private readonly hemisphereLight: THREE.HemisphereLight;
+  private readonly sunlight: THREE.DirectionalLight;
   private readonly buildingMaterial = new THREE.MeshStandardMaterial({
     color: '#ffffff',
     roughness: 0.92,
@@ -60,7 +108,7 @@ export class World {
   });
   private readonly hoverRaycaster = new THREE.Raycaster();
   private readonly hoverPointer = new THREE.Vector2();
-  private readonly hoverColor = new THREE.Color(WORLD_STYLE.hoveredBuilding);
+  private readonly hoverColor = new THREE.Color();
   private readonly dotDummy = new THREE.Object3D();
   private readonly glowDummy = new THREE.Object3D();
   private dots: THREE.InstancedMesh | null = null;
@@ -70,8 +118,9 @@ export class World {
   private hoveredBuilding: { tileKey: string; index: number; originalColors: Float32Array } | null = null;
 
   constructor(root: HTMLElement) {
-    this.scene.background = new THREE.Color(WORLD_STYLE.background);
-    this.scene.fog = new THREE.Fog(WORLD_STYLE.background, 275, 1320);
+    this.scene.background = new THREE.Color(this.style.background);
+    this.scene.fog = new THREE.Fog(this.style.background, 275, 1320);
+    this.hoverColor.set(this.style.hoveredBuilding);
     this.camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 5000);
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
@@ -82,10 +131,10 @@ export class World {
     this.canvas = this.renderer.domElement;
     root.appendChild(this.canvas);
 
-    this.scene.add(new THREE.HemisphereLight(WORLD_STYLE.hemisphereSky, WORLD_STYLE.hemisphereGround, 2));
-    const sunlight = new THREE.DirectionalLight(WORLD_STYLE.sunlight, 2.2);
-    sunlight.position.set(-120, 240, -150);
-    this.scene.add(sunlight);
+    this.hemisphereLight = new THREE.HemisphereLight(this.style.hemisphereSky, this.style.hemisphereGround, 2);
+    this.sunlight = new THREE.DirectionalLight(this.style.sunlight, 2.2);
+    this.sunlight.position.set(-120, 240, -150);
+    this.scene.add(this.hemisphereLight, this.sunlight);
     this.scene.add(this.tileRoot);
 
     this.canvas.addEventListener('pointermove', this.updateBuildingHover);
@@ -106,6 +155,38 @@ export class World {
     this.mapOrigin = origin;
     this.updateTilePositions();
     if (this.dotFrame) this.updateDotInstances(this.dotFrame, origin);
+  }
+
+  setStyle(style: WorldStyleName | WorldStyle): void {
+    this.clearBuildingHover();
+    this.style = typeof style === 'string' ? WORLD_STYLES[style] : style;
+    this.scene.background = new THREE.Color(this.style.background);
+    if (this.scene.fog instanceof THREE.Fog) this.scene.fog.color.set(this.style.background);
+    this.hemisphereLight.color.set(this.style.hemisphereSky);
+    this.hemisphereLight.groundColor.set(this.style.hemisphereGround);
+    this.sunlight.color.set(this.style.sunlight);
+    this.hoverColor.set(this.style.hoveredBuilding);
+
+    for (const tile of this.tileGroups.values()) {
+      const group = this.makeTileGroup(tile.data, tile.z);
+      this.positionTile(tile, group);
+      const buildingMesh = group.userData.buildingMesh as THREE.Mesh | undefined;
+      if (buildingMesh) buildingMesh.userData.tileKey = tile.key;
+      this.tileRoot.remove(tile.group);
+      this.disposeTile(tile.group);
+      tile.group = group;
+      tile.buildingMesh = buildingMesh ?? null;
+      this.tileRoot.add(group);
+    }
+
+    if (this.dots) {
+      const material = this.dots.material as THREE.MeshStandardMaterial;
+      material.color.set(this.style.dots.body);
+      material.emissive.set(this.style.dots.emissive);
+    }
+    if (this.glows) {
+      (this.glows.material as THREE.MeshBasicMaterial).color.set(this.style.dots.glow);
+    }
   }
 
   updateDots(frame: DotFrame): void {
@@ -144,6 +225,7 @@ export class World {
       buildingMesh: buildingMesh ?? null,
       buildingVertexRanges: tile.data.buildings.vertexRanges,
       buildingFaceRanges: tile.data.buildings.faceRanges,
+      data: tile.data,
     };
     this.tileGroups.set(tile.key, rendered);
     this.tileRoot.add(group);
@@ -165,8 +247,8 @@ export class World {
     if (this.dots) this.scene.remove(this.dots);
     if (this.glows) this.scene.remove(this.glows);
     const dotMaterial = new THREE.MeshStandardMaterial({
-      color: WORLD_STYLE.dots.body,
-      emissive: WORLD_STYLE.dots.emissive,
+      color: this.style.dots.body,
+      emissive: this.style.dots.emissive,
       emissiveIntensity: 0.75,
       roughness: 0.8,
       toneMapped: false,
@@ -179,7 +261,7 @@ export class World {
     glowGeometry.rotateX(-Math.PI / 2);
     const glowMaterial = new THREE.MeshBasicMaterial({
       map: World.makeGlowTexture(),
-      color: WORLD_STYLE.dots.glow,
+      color: this.style.dots.glow,
       transparent: true,
       opacity: 0.8,
       depthWrite: false,
@@ -254,7 +336,7 @@ export class World {
 
   private makeBuildingColors(buildings: BuildingGeometryData): Float32Array {
     const colors = new Float32Array(buildings.positions.length);
-    const { baseColor, heightShade, tintHeight } = WORLD_STYLE.buildings;
+    const { baseColor, heightShade, tintHeight } = this.style.buildings;
     for (let index = 0; index < buildings.heights.length; index += 1) {
       const tint = Math.min(1, buildings.heights[index] / tintHeight);
       const red = baseColor[0] - heightShade[0] * tint;
@@ -279,10 +361,10 @@ export class World {
     canvas.height = resolution;
     const context = canvas.getContext('2d');
     if (!context) throw new Error('Could not create tile floor canvas');
-    context.fillStyle = WORLD_STYLE.floors.baseColor;
+    context.fillStyle = this.style.floors.baseColor;
     context.fillRect(0, 0, resolution, resolution);
     for (const layer of ['grass', 'parks', 'water', 'streets', 'paths', 'bridges'] as const) {
-      context.fillStyle = WORLD_STYLE.floors.layerColors[layer];
+      context.fillStyle = this.style.floors.layerColors[layer];
       for (const polygon of decoded[layer].polygons) {
         context.beginPath();
         for (const ring of polygon) {

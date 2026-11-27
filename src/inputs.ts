@@ -1,5 +1,6 @@
 import { TypedEmitter } from 'tiny-typed-emitter';
 import type { SimulationSpeed } from './simulation.ts';
+import { WORLD_STYLES, type WorldStyleName } from './world.ts';
 
 export interface KeyboardInputEvents {
   'input:zoomStep': (direction: number) => void;
@@ -51,6 +52,7 @@ export class KeyboardInputs extends TypedEmitter<KeyboardInputEvents> {
 
 export interface UIInputEvents {
   'input:simulationSpeed': (speed: SimulationSpeed) => void;
+  'input:mapStyle': (style: WorldStyleName) => void;
 }
 
 /** Binds UI controls and emits typed input events for application features. */
@@ -65,8 +67,19 @@ export class UIInputs extends TypedEmitter<UIInputEvents> {
         const speed = Number(button.dataset.simulationSpeed);
         if (![1, 2, 4, 8, 16].includes(speed)) return;
         const simulationSpeed = speed as SimulationSpeed;
-        this.setActiveSpeed(buttons, button);
+        this.setActive(buttons, button);
         this.emit('input:simulationSpeed', simulationSpeed);
+      }, { signal: this.abortController.signal });
+    }
+
+    const styleButtons = [...root.querySelectorAll<HTMLButtonElement>('[data-map-style]')];
+    for (const button of styleButtons) {
+      button.addEventListener('click', () => {
+        const style = button.dataset.mapStyle;
+        if (!style || !Object.hasOwn(WORLD_STYLES, style)) return;
+        const mapStyle = style as WorldStyleName;
+        this.setActive(styleButtons, button);
+        this.emit('input:mapStyle', mapStyle);
       }, { signal: this.abortController.signal });
     }
   }
@@ -75,7 +88,7 @@ export class UIInputs extends TypedEmitter<UIInputEvents> {
     this.abortController.abort();
   }
 
-  private setActiveSpeed(buttons: HTMLButtonElement[], selected: HTMLButtonElement): void {
+  private setActive(buttons: HTMLButtonElement[], selected: HTMLButtonElement): void {
     for (const button of buttons) {
       const active = button === selected;
       button.classList.toggle('is-active', active);

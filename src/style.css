@@ -59,7 +59,7 @@ button, a { color: inherit; font: inherit; }
 .location-chip:hover { background: rgba(90, 120, 88, 0.1); color: #293b2c; }
 .location-chip.is-active { background: rgba(94, 133, 87, 0.18); color: #38573b; }
 
-.simulation-speed {
+.simulation-speed, .map-style-picker {
   position: absolute;
   z-index: 2;
   top: 110px;
@@ -74,6 +74,7 @@ button, a { color: inherit; font: inherit; }
   box-shadow: 0 4px 18px rgba(30, 40, 28, 0.12);
   backdrop-filter: blur(9px);
 }
+.map-style-picker { top: 158px; }
 .speed-label { padding: 0 5px; color: var(--muted); font: 8px var(--mono); letter-spacing: 0.08em; }
 .speed-options { display: flex; gap: 2px; }
 .speed-option { min-width: 30px; padding: 5px 6px; border: 0; border-radius: 3px; background: transparent; color: #687469; cursor: pointer; font: 9px var(--mono); }
@@ -92,8 +93,10 @@ button, a { color: inherit; font: inherit; }
   .location-picker { top: 52px; left: 9px; }
   .location-chip { padding: 6px; font-size: 7px; }
   .simulation-speed { top: 98px; left: 9px; gap: 4px; padding: 4px; }
+  .map-style-picker { top: 142px; left: 9px; gap: 4px; padding: 4px; }
   .speed-label { padding: 0 3px; font-size: 7px; }
   .speed-option { min-width: 27px; padding: 5px 4px; font-size: 8px; }
+  .map-style-picker .speed-option { min-width: 0; padding: 5px; font-size: 7px; }
   .picker-label { padding: 0 4px; font-size: 7px; }
   .help-panel { right: 9px; bottom: 9px; max-width: 58vw; padding: 8px; font-size: 9px; }
   .data-credit { bottom: 12px; left: 9px; max-width: 35vw; font-size: 6px; }
