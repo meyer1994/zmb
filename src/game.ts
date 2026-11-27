@@ -11,6 +11,7 @@ import {
   worldPositionFromLngLat,
   xyzFromLocalPosition,
   type MapOrigin,
+  type TileCoordinate,
   type TileZoomRange,
 } from './utils.ts';
 
@@ -20,6 +21,7 @@ const cities = {
   tokyo: { lng: 139.7671, lat: 35.6812 },
 };
 type CityKey = keyof typeof cities;
+const TILE_BUFFER_RADIUS = 3;
 
 /** Application lifecycle and event wiring for camera, tiles, simulation, and renderer. */
 export class Game {
@@ -33,6 +35,8 @@ export class Game {
   private mapOrigin: MapOrigin = cities['san-francisco'];
   private tileZoomRange: TileZoomRange = DEFAULT_TILE_ZOOM_RANGE;
   private activeTileKeys: ReadonlySet<string> | null = null;
+  private readonly requestedTileKeys = new Set<string>();
+  private tilesReady = false;
   private readonly timer = new Timer();
   private initialized = false;
   private running = false;
@@ -74,9 +78,11 @@ export class Game {
     // update view on camera update
     this.camera.on('update', () => this.updateCameraView());
 
-    // we can update both independently, but we want to keep them in sync
-    this.tiles.on('tile:ready', (tile) => this.world.addTile(tile));
-    this.tiles.on('tile:ready', (tile) => this.simulation.addTile(tile));
+    this.tiles.on('tile:ready', (tile) => {
+      if (!this.activeTileKeys?.has(tile.key)) return;
+      this.world.addTile(tile);
+      this.simulation.addTile(tile);
+    });
 
     document.querySelectorAll<HTMLButtonElement>('.location-chip').forEach((button) => {
       button.addEventListener('click', () => {
@@ -86,12 +92,11 @@ export class Game {
     });
     window.addEventListener('resize', () => this.world.resize(window.innerWidth, window.innerHeight));
 
-    this.setCity('san-francisco');
-
     const maxZoom = await this.tiles.initialize();
     this.tileZoomRange = { minZoom: Math.min(13, maxZoom), maxZoom };
     this.simulation.setTileZoomRange(this.tileZoomRange);
-    this.updateCameraView();
+    this.tilesReady = true;
+    this.setCity('san-francisco');
     this.initialized = true;
   }
 
@@ -123,18 +128,44 @@ export class Game {
     this.world.updateView(this.camera.distance);
     const focus = this.camera.focus;
     const zoom = tileZoomFromDistance(this.camera.distance, this.world.camera.fov, this.tileZoomRange);
-    const tile = xyzFromLocalPosition(focus.x, focus.z, this.mapOrigin, zoom);
-    this.simulation.setTileZoom(tile.z);
-    const activeTileKeys = this.tiles.load(tile.x, tile.y, tile.z);
-    this.syncActiveTiles(activeTileKeys);
+    const center = xyzFromLocalPosition(focus.x, focus.z, this.mapOrigin, zoom);
+    this.simulation.setTileZoom(center.z);
+    const tiles = this.tilesAround(center);
+    this.syncActiveTiles(new Set(tiles.map((tile) => this.tileKey(tile))));
+    if (this.tilesReady) {
+      for (const tile of tiles) {
+        const key = this.tileKey(tile);
+        if (this.requestedTileKeys.has(key)) continue;
+        this.requestedTileKeys.add(key);
+        this.tiles.load(tile.x, tile.y, tile.z);
+      }
+    }
     this.updateCoordinateReadout(lngLatFromLocalPosition(focus.x, focus.z, this.mapOrigin));
   }
 
   private syncActiveTiles(keys: ReadonlySet<string>): void {
-    if (keys === this.activeTileKeys) return;
+    if (this.activeTileKeys?.size === keys.size && [...keys].every((key) => this.activeTileKeys?.has(key))) return;
     this.activeTileKeys = keys;
+    for (const key of this.requestedTileKeys) {
+      if (!keys.has(key)) this.requestedTileKeys.delete(key);
+    }
     this.world.setActiveTileKeys(keys);
     this.simulation.setActiveTileKeys(keys);
+  }
+
+  private tilesAround(center: TileCoordinate): TileCoordinate[] {
+    const count = 2 ** center.z;
+    const tiles: TileCoordinate[] = [];
+    for (let y = Math.max(0, center.y - TILE_BUFFER_RADIUS); y <= Math.min(count - 1, center.y + TILE_BUFFER_RADIUS); y += 1) {
+      for (let x = center.x - TILE_BUFFER_RADIUS; x <= center.x + TILE_BUFFER_RADIUS; x += 1) {
+        tiles.push({ x, y, z: center.z });
+      }
+    }
+    return tiles.sort((a, b) => Math.hypot(a.x - center.x, a.y - center.y) - Math.hypot(b.x - center.x, b.y - center.y));
+  }
+
+  private tileKey(tile: TileCoordinate): string {
+    return `${tile.z}/${tile.x}/${tile.y}`;
   }
 
   private setCity(key: CityKey): void {
