@@ -4,7 +4,7 @@ import { MapControls } from 'three/addons/controls/MapControls.js';
 import { TypedEmitter } from 'tiny-typed-emitter';
 
 export const DEFAULT_CAMERA_DISTANCE = 200;
-const MIN_CAMERA_DISTANCE = 3;
+const MIN_CAMERA_DISTANCE = 25; // Minimum distance limits maximum zoom-in.
 const MAX_CAMERA_DISTANCE = 900;
 const CAMERA_PITCH = 1.0;
 const DEFAULT_YAW = 0.25;
@@ -97,10 +97,11 @@ export class CameraController extends TypedEmitter<CameraEvents> {
   }
 
   private setCameraOffset(distance: number, yaw: number): void {
-    const horizontal = Math.cos(CAMERA_PITCH) * distance;
+    const clampedDistance = Math.max(MIN_CAMERA_DISTANCE, Math.min(MAX_CAMERA_DISTANCE, distance));
+    const horizontal = Math.cos(CAMERA_PITCH) * clampedDistance;
     this.camera.position.set(
       this.controls.target.x + Math.sin(yaw) * horizontal,
-      this.controls.target.y + Math.sin(CAMERA_PITCH) * distance,
+      this.controls.target.y + Math.sin(CAMERA_PITCH) * clampedDistance,
       this.controls.target.z + Math.cos(yaw) * horizontal,
     );
   }
