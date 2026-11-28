@@ -104,14 +104,23 @@ class SimulationRuntime {
   setCenter(x: number, z: number): void {
     this.centerX = x;
     this.centerZ = z;
-    for (let i = 0; i < this.count; i += 1) {
-      const position = this.findValidSpawnPosition();
-      this.positions[i * 2] = position.x;
-      this.positions[i * 2 + 1] = position.z;
-      this.headings[i] = Math.random() * Math.PI * 2;
-      this.speeds[i] = DOT_SPEED_MIN + Math.random() * (DOT_SPEED_MAX - DOT_SPEED_MIN);
-      this.turnTimers[i] = Math.random() * 2;
-    }
+    this.resetPositions();
+    this.emitDots();
+  }
+
+  reset(x: number, z: number): void {
+    this.centerX = x;
+    this.centerZ = z;
+    this.resetPositions();
+    this.infected.fill(0);
+    this.pendingInfections.fill(0);
+    this.infectionBuckets.clear();
+    this.infectedCount = this.count > 0 ? 1 : 0;
+    if (this.count > 0) this.infected[Math.floor(Math.random() * this.count)] = 1;
+    this.infectionCheckTime = 0;
+    this.completedSteps = 0;
+    this.elapsedSimulationSeconds = 0;
+    if (this.startedAt !== null) this.startedAt = performance.now();
     this.emitDots();
   }
 
@@ -151,6 +160,17 @@ class SimulationRuntime {
       this.infectionCheckTime -= INFECTION_CHECK_INTERVAL;
     }
     this.emitDots();
+  }
+
+  private resetPositions(): void {
+    for (let i = 0; i < this.count; i += 1) {
+      const position = this.findValidSpawnPosition();
+      this.positions[i * 2] = position.x;
+      this.positions[i * 2 + 1] = position.z;
+      this.headings[i] = Math.random() * Math.PI * 2;
+      this.speeds[i] = DOT_SPEED_MIN + Math.random() * (DOT_SPEED_MAX - DOT_SPEED_MIN);
+      this.turnTimers[i] = Math.random() * 2;
+    }
   }
 
   private relocateInvalidDots(): void {
@@ -316,6 +336,7 @@ type WorkerCommand =
   | { type: 'stop' }
   | { type: 'set-speed'; speed: SimulationSpeed }
   | { type: 'set-center'; x: number; z: number }
+  | { type: 'reset'; x: number; z: number }
   | { type: 'set-zoom-range'; range: TileZoomRange }
   | { type: 'set-zoom'; zoom: number }
   | { type: 'set-active-tiles'; keys: string[] }
@@ -380,6 +401,9 @@ workerScope.addEventListener('message', (event) => {
       break;
     case 'set-center':
       runtime?.setCenter(command.x, command.z);
+      break;
+    case 'reset':
+      runtime?.reset(command.x, command.z);
       break;
     case 'set-zoom-range':
       runtime?.setTileZoomRange(command.range);

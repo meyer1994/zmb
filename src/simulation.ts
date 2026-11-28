@@ -19,6 +19,7 @@ type WorkerCommand =
   | { type: 'stop' }
   | { type: 'set-speed'; speed: SimulationSpeed }
   | { type: 'set-center'; x: number; z: number }
+  | { type: 'reset'; x: number; z: number }
   | { type: 'set-zoom-range'; range: TileZoomRange }
   | { type: 'set-zoom'; zoom: number }
   | { type: 'set-active-tiles'; keys: string[] }
@@ -119,6 +120,16 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     this.centerZ = z;
     this.gpuSimulation?.setCenter(x, z);
     this.send({ type: 'set-center', x, z });
+  }
+
+  reset(x: number, z: number, localX: number, localZ: number): void {
+    this.centerX = x;
+    this.centerZ = z;
+    this.completedSteps = 0;
+    this.elapsedSimulationSeconds = 0;
+    if (this.startedAt !== null) this.startedAt = performance.now();
+    this.gpuSimulation?.reset(x, z, localX, localZ);
+    this.send({ type: 'reset', x, z });
   }
 
   setActiveTileKeys(keys: Iterable<string>): void {

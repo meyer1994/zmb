@@ -54,6 +54,7 @@ export class KeyboardInputs extends TypedEmitter<KeyboardInputEvents> {
 export interface UIInputEvents {
   'input:simulationSpeed': (speed: SimulationSpeed) => void;
   'input:addInfectedDots': () => void;
+  'input:resetSimulation': () => void;
   'input:mapStyle': (style: WorldStyleName) => void;
 }
 
@@ -76,6 +77,10 @@ export class UIInputs extends TypedEmitter<UIInputEvents> {
 
     root.querySelector<HTMLButtonElement>('[data-add-infected]')?.addEventListener('click', () => {
       this.emit('input:addInfectedDots');
+    }, { signal: this.abortController.signal });
+
+    root.querySelector<HTMLButtonElement>('[data-reset-simulation]')?.addEventListener('click', () => {
+      this.emit('input:resetSimulation');
     }, { signal: this.abortController.signal });
 
     const styleButtons = [...root.querySelectorAll<HTMLButtonElement>('[data-map-style]')];

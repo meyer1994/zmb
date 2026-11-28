@@ -75,6 +75,23 @@ button, a { color: inherit; font: inherit; }
   backdrop-filter: blur(9px);
 }
 .map-style-picker { top: 158px; }
+.simulation-reset {
+  position: absolute;
+  z-index: 2;
+  top: 206px;
+  left: 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel);
+  box-shadow: 0 4px 18px rgba(30, 40, 28, 0.12);
+  color: #53694e;
+  cursor: pointer;
+  font: 9px var(--mono);
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(9px);
+}
+.simulation-reset:hover { background: rgba(250, 251, 246, 0.98); color: #293b2c; }
 .speed-label { padding: 0 5px; color: var(--muted); font: 8px var(--mono); letter-spacing: 0.08em; }
 .speed-options { display: flex; gap: 2px; }
 .speed-option { min-width: 30px; padding: 5px 6px; border: 0; border-radius: 3px; background: transparent; color: #687469; cursor: pointer; font: 9px var(--mono); }
@@ -94,6 +111,7 @@ button, a { color: inherit; font: inherit; }
   .location-chip { padding: 6px; font-size: 7px; }
   .simulation-speed { top: 98px; left: 9px; gap: 4px; padding: 4px; }
   .map-style-picker { top: 142px; left: 9px; gap: 4px; padding: 4px; }
+  .simulation-reset { top: 188px; left: 9px; padding: 7px 8px; font-size: 8px; }
   .speed-label { padding: 0 3px; font-size: 7px; }
   .speed-option { min-width: 27px; padding: 5px 4px; font-size: 8px; }
   .map-style-picker .speed-option { min-width: 0; padding: 5px; font-size: 7px; }

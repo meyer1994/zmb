@@ -12,6 +12,7 @@ import {
   tileZoomFromDistance,
   type TileZoomRange,
   worldPositionFromLngLat,
+  worldPositionFromLocal,
   xyzFromLocalPosition,
 } from './utils.ts';
 import { World, type WorldStyle, type WorldStyleName } from './world.ts';
@@ -83,6 +84,7 @@ export class Game {
     // hook UI inputs to actions
     this.uiInputs.on('input:simulationSpeed', (speed) => this.simulation.setSpeed(speed));
     this.uiInputs.on('input:addInfectedDots', () => this.simulation.addRandomInfectedDots());
+    this.uiInputs.on('input:resetSimulation', () => this.resetSimulationAtViewCenter());
     this.uiInputs.on('input:mapStyle', (style) => this.setStyle(style));
 
     // hook simulation to the view
@@ -222,6 +224,12 @@ export class Game {
       else button.removeAttribute('aria-current');
     });
     this.updateCoordinateReadout(this.mapOrigin);
+  }
+
+  private resetSimulationAtViewCenter(): void {
+    const focus = this.camera.focus;
+    const center = worldPositionFromLocal(focus.x, focus.z, this.mapOrigin);
+    this.simulation.reset(center.x, center.z, focus.x, focus.z);
   }
 
   private updateCoordinateReadout(coordinates: MapOrigin): void {
