@@ -55,7 +55,7 @@ export class Game {
   private tiles!: Tiles;
   private simulation!: Simulation;
   private mapOrigin: MapOrigin = cities['san-francisco'];
-  private cityKey: CityKey = 'san-francisco';
+  private cityKey: CityKey | null = 'san-francisco';
   private mapStyle: WorldStyleName | WorldStyle = 'midnight';
   private tileZoomRange: TileZoomRange = DEFAULT_TILE_ZOOM_RANGE;
   private targetTileKeys = new Set<string>();
@@ -113,6 +113,7 @@ export class Game {
     this.uiInputs.on('input:city', (key) => {
       if (Object.hasOwn(cities, key)) this.setCity(key as CityKey);
     });
+    this.uiInputs.on('input:coordinates', (latitude, longitude) => this.setCoordinates(latitude, longitude));
 
     // hook simulation to the view
     this.simulation.on('update:dots', (frame) => this.world.updateDots(frame));
@@ -226,21 +227,35 @@ export class Game {
   }
 
   private setCity(key: CityKey): void {
-    if (key !== this.cityKey) {
+    this.setLocation(cities[key], key);
+  }
+
+  private setCoordinates(latitude: number, longitude: number): void {
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 85.0511 || Math.abs(longitude) > 180) return;
+    this.setLocation({ lat: latitude, lng: longitude }, null);
+  }
+
+  private setLocation(origin: MapOrigin, cityKey: CityKey | null): void {
+    if (cityKey !== this.cityKey || origin.lng !== this.mapOrigin.lng || origin.lat !== this.mapOrigin.lat) {
       this.targetTileKeys.clear();
       this.displayedTileKeys.clear();
       this.loadedTileKeys.clear();
       this.applyActiveTileKeys(new Set());
-      this.cityKey = key;
     }
-    this.mapOrigin = cities[key];
-    this.world.setMapOrigin(this.mapOrigin);
-    const position = worldPositionFromLngLat(this.mapOrigin.lng, this.mapOrigin.lat);
+    this.cityKey = cityKey;
+    this.mapOrigin = origin;
+    this.world.setMapOrigin(origin);
+    const position = worldPositionFromLngLat(origin.lng, origin.lat);
     this.simulation.setCenter(position.x, position.z);
     this.camera.focusAt(0, 0, DEFAULT_CAMERA_DISTANCE);
+
     const citySelect = document.querySelector<HTMLSelectElement>('[data-city-select]');
-    if (citySelect) citySelect.value = key;
-    this.updateCoordinateReadout(this.mapOrigin);
+    if (citySelect) citySelect.value = cityKey ?? 'custom';
+    const latitudeInput = document.querySelector<HTMLInputElement>('[name="latitude"]');
+    const longitudeInput = document.querySelector<HTMLInputElement>('[name="longitude"]');
+    if (latitudeInput) latitudeInput.value = String(origin.lat);
+    if (longitudeInput) longitudeInput.value = String(origin.lng);
+    this.updateCoordinateReadout(origin);
   }
 
   private resetSimulationAtViewCenter(): void {

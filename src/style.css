@@ -92,6 +92,29 @@ button, a { color: inherit; font: inherit; }
   font: 9px var(--mono);
 }
 .infected-option:hover { background: rgba(90, 120, 88, 0.1); color: #293b2c; }
+.coordinate-form { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 5px; }
+.coordinate-field { display: flex; min-width: 0; flex-direction: column; gap: 3px; color: var(--muted); font: 8px var(--mono); letter-spacing: 0.08em; }
+.coordinate-field input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 6px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: rgba(250, 251, 246, 0.78);
+  color: #344137;
+  font: 8px var(--mono);
+}
+.coordinate-field input:focus-visible { outline: 2px solid #718d70; outline-offset: 1px; }
+.coordinate-submit {
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: rgba(250, 251, 246, 0.78);
+  color: #53694e;
+  cursor: pointer;
+  font: 8px var(--mono);
+}
+.coordinate-submit:hover { background: rgba(250, 251, 246, 0.98); color: #293b2c; }
 .map-style-picker { display: flex; align-items: center; gap: 7px; }
 .simulation-reset {
   align-self: stretch;

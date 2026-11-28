@@ -54,8 +54,20 @@
                 <option value="seoul">Seoul</option>
                 <option value="sydney">Sydney</option>
               </optgroup>
+              <option value="custom" disabled>CUSTOM COORDINATES</option>
             </select>
           </div>
+          <form class="coordinate-form" data-coordinate-form aria-label="Go to latitude and longitude">
+            <label class="coordinate-field" for="custom-latitude">
+              <span>LATITUDE</span>
+              <input id="custom-latitude" name="latitude" type="number" min="-85.0511" max="85.0511" step="any" value="37.789" required />
+            </label>
+            <label class="coordinate-field" for="custom-longitude">
+              <span>LONGITUDE</span>
+              <input id="custom-longitude" name="longitude" type="number" min="-180" max="180" step="any" value="-122.405" required />
+            </label>
+            <button class="coordinate-submit" type="submit">GO</button>
+          </form>
           <section class="map-style-picker" aria-label="Map style">
             <label class="map-style-label" for="map-style">STYLE</label>
             <select id="map-style" class="world-select map-style-select" data-map-style>

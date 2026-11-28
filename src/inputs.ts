@@ -68,6 +68,7 @@ export interface UIInputEvents {
   'input:resetSimulation': () => void;
   'input:mapStyle': (style: WorldStyleName) => void;
   'input:city': (key: string) => void;
+  'input:coordinates': (latitude: number, longitude: number) => void;
 }
 
 /** Binds UI controls and emits typed input events for application features. */
@@ -147,6 +148,18 @@ export class UIInputs extends TypedEmitter<UIInputEvents> {
 
     root.querySelector<HTMLButtonElement>('[data-reset-simulation]')?.addEventListener('click', () => {
       this.emit('input:resetSimulation');
+    }, { signal: this.abortController.signal });
+
+    const coordinateForm = root.querySelector<HTMLFormElement>('[data-coordinate-form]');
+    coordinateForm?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!coordinateForm.reportValidity()) return;
+      const latitudeInput = coordinateForm.querySelector<HTMLInputElement>('[name="latitude"]');
+      const longitudeInput = coordinateForm.querySelector<HTMLInputElement>('[name="longitude"]');
+      if (!latitudeInput || !longitudeInput) return;
+      const latitude = Number(latitudeInput.value);
+      const longitude = Number(longitudeInput.value);
+      if (Number.isFinite(latitude) && Number.isFinite(longitude)) this.emit('input:coordinates', latitude, longitude);
     }, { signal: this.abortController.signal });
 
     const citySelect = root.querySelector<HTMLSelectElement>('[data-city-select]');
