@@ -77,6 +77,15 @@ export class UIInputs extends TypedEmitter<UIInputEvents> {
 
   constructor(root: ParentNode = document) {
     super();
+    const controlPanel = root.querySelector<HTMLDetailsElement>('[data-control-panel]');
+    if (controlPanel) {
+      const mobileViewport = window.matchMedia('(max-width: 700px)');
+      controlPanel.open = !mobileViewport.matches;
+      mobileViewport.addEventListener('change', () => {
+        controlPanel.open = !mobileViewport.matches;
+      }, { signal: this.abortController.signal });
+    }
+
     const countSlider = root.querySelector<HTMLInputElement>('[data-agent-count]');
     const countOutput = root.querySelector<HTMLOutputElement>('[data-agent-count-value]');
     if (countSlider) {
