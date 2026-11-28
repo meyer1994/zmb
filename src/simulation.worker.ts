@@ -137,7 +137,7 @@ class SimulationRuntime {
   tick(dt: number): void {
     this.start();
     this.completedSteps += 1;
-    const elapsed = Math.min(Math.max(dt, 0), MAX_SIMULATION_STEP) * this.speedScale;
+    const elapsed = Math.min(Math.max(dt, 0), MAX_SIMULATION_STEP);
     this.elapsedSimulationSeconds += elapsed;
     if (elapsed <= 0) return;
 
@@ -218,14 +218,14 @@ class SimulationRuntime {
 
       const currentX = this.positions[p];
       const currentZ = this.positions[p + 1];
-      let nextX = currentX + Math.cos(this.headings[i]) * this.speeds[i] * step;
-      let nextZ = currentZ + Math.sin(this.headings[i]) * this.speeds[i] * step;
+      let nextX = currentX + Math.cos(this.headings[i]) * this.speeds[i] * this.speedScale * step;
+      let nextZ = currentZ + Math.sin(this.headings[i]) * this.speeds[i] * this.speedScale * step;
       const dx = nextX - this.centerX;
       const dz = nextZ - this.centerZ;
       if (dx * dx + dz * dz > WANDER_RADIUS * WANDER_RADIUS) {
         this.headings[i] = Math.atan2(-dz, -dx) + (Math.random() - 0.5) * 0.7;
-        nextX = currentX + Math.cos(this.headings[i]) * this.speeds[i] * step;
-        nextZ = currentZ + Math.sin(this.headings[i]) * this.speeds[i] * step;
+        nextX = currentX + Math.cos(this.headings[i]) * this.speeds[i] * this.speedScale * step;
+        nextZ = currentZ + Math.sin(this.headings[i]) * this.speeds[i] * this.speedScale * step;
       }
 
       if (this.isValidPosition(nextX, nextZ)) {

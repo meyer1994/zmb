@@ -120,7 +120,7 @@ export class GpuSimulation {
     this.updateAgentsCompute = Fn(() => {
       const position = this.positions.element(instanceIndex);
       const state = this.states.element(instanceIndex);
-      const simulationDelta = min(this.stepUniform.mul(this.speedUniform), MAX_SIMULATION_STEP * MAX_SUBSTEPS);
+      const simulationDelta = min(this.stepUniform, MAX_SIMULATION_STEP * MAX_SUBSTEPS);
       const substeps = int(clamp(ceil(simulationDelta.div(MAX_SIMULATION_STEP)), 1, MAX_SUBSTEPS));
       const delta = simulationDelta.div(float(substeps));
       const nearbyInfected = uint(0).toVar();
@@ -171,14 +171,14 @@ export class GpuSimulation {
         state.z.assign(turnTimer);
 
         const candidate = vec3(0).toVar();
-        candidate.assign(position.add(vec3(cos(heading), 0, sin(heading)).mul(state.y).mul(delta)));
+        candidate.assign(position.add(vec3(cos(heading), 0, sin(heading)).mul(state.y).mul(this.speedUniform).mul(delta)));
         const distanceFromCenter = vec2(candidate.x, candidate.z).length();
         If(distanceFromCenter.greaterThan(WANDER_RADIUS), () => {
           const inwardHeading = atan(position.z.negate(), position.x.negate()).add(
             hash(float(instanceIndex).add(this.timeUniform).add(31)).sub(0.5).mul(0.7),
           );
           state.x.assign(inwardHeading);
-          candidate.assign(position.add(vec3(cos(inwardHeading), 0, sin(inwardHeading)).mul(state.y).mul(delta)));
+          candidate.assign(position.add(vec3(cos(inwardHeading), 0, sin(inwardHeading)).mul(state.y).mul(this.speedUniform).mul(delta)));
         });
 
         const candidateX = int(clamp(floor(candidate.x.add(WANDER_RADIUS).div(GRID_CELL_SIZE)), 0, GRID_RESOLUTION - 1));
@@ -306,7 +306,7 @@ export class GpuSimulation {
     let steps = 0;
     while (this.computeAccumulator >= fixedStep && steps < 2) {
       this.stepUniform.value = fixedStep;
-      this.timeUniform.value += fixedStep * this.speedUniform.value;
+      this.timeUniform.value += fixedStep;
       this.frameUniform.value += 1;
       this.renderer.compute(this.clearGridCompute);
       this.renderer.compute(this.populateGridCompute);
