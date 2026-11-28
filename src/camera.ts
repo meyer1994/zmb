@@ -6,7 +6,7 @@ import { TypedEmitter } from 'tiny-typed-emitter';
 export const DEFAULT_CAMERA_DISTANCE = 200;
 const MIN_CAMERA_DISTANCE = 25; // Minimum distance limits maximum zoom-in.
 const MAX_CAMERA_DISTANCE = 900;
-const CAMERA_PITCH = 1.0;
+const CAMERA_PITCH = (80 * Math.PI) / 180; // Degrees above the ground plane.
 const DEFAULT_YAW = 0.25;
 
 export interface CameraOptions {

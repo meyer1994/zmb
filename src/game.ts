@@ -82,6 +82,7 @@ export class Game {
     this.kbInputs.on('input:move', (right, forward) => this.camera.setMovement(right, forward));
     // hook UI inputs to actions
     this.uiInputs.on('input:simulationSpeed', (speed) => this.simulation.setSpeed(speed));
+    this.uiInputs.on('input:addInfectedDots', () => this.simulation.addRandomInfectedDots());
     this.uiInputs.on('input:mapStyle', (style) => this.setStyle(style));
 
     // hook simulation to the view

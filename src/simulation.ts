@@ -67,6 +67,25 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     this.speedScale = speed;
   }
 
+  addRandomInfectedDots(count = 10): number {
+    const susceptible: number[] = [];
+    for (let id = 0; id < this.count; id += 1) {
+      if (!this.infected[id]) susceptible.push(id);
+    }
+
+    const additions = Math.min(Math.max(0, Math.floor(count)), susceptible.length);
+    for (let i = 0; i < additions; i += 1) {
+      const selected = i + Math.floor(Math.random() * (susceptible.length - i));
+      [susceptible[i], susceptible[selected]] = [susceptible[selected], susceptible[i]];
+      this.infected[susceptible[i]] = 1;
+    }
+    if (additions > 0) {
+      this.infectedCount += additions;
+      this.emitDots();
+    }
+    return additions;
+  }
+
   setTileZoomRange(range: TileZoomRange): void {
     this.tileZoomRange = range;
     this.setTileZoom(this.tileZoomLevel);
