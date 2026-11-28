@@ -19,8 +19,8 @@ type-checks before bundling).
 - Drag to pan; right-drag, middle-drag, or Shift + left-drag to rotate.
 - Scroll to zoom. The camera limits how close you can zoom.
 - Use WASD or arrow keys to move; `+` / `-` to zoom; `R` to reset.
-- Choose San Francisco, Lisbon, or Tokyo, and select a simulation speed from 1×
-  to 16×.
+- Choose San Francisco, Lisbon, or Tokyo; adjust agent count and speed with the
+  simulation sliders.
 - Hover a building to highlight it.
 
 ## Architecture

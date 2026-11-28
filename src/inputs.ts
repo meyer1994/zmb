@@ -1,6 +1,6 @@
 import { TypedEmitter } from 'tiny-typed-emitter';
 
-import type { SimulationSpeed } from './simulation.ts';
+import { DEFAULT_SIMULATION_SETTINGS } from './simulation.ts';
 import { WORLD_STYLES, type WorldStyleName } from './world.ts';
 
 export interface KeyboardInputEvents {
@@ -52,7 +52,8 @@ export class KeyboardInputs extends TypedEmitter<KeyboardInputEvents> {
 }
 
 export interface UIInputEvents {
-  'input:simulationSpeed': (speed: SimulationSpeed) => void;
+  'input:agentCount': (count: number) => void;
+  'input:agentSpeed': (speed: number) => void;
   'input:addInfectedDots': () => void;
   'input:resetSimulation': () => void;
   'input:mapStyle': (style: WorldStyleName) => void;
@@ -64,15 +65,30 @@ export class UIInputs extends TypedEmitter<UIInputEvents> {
 
   constructor(root: ParentNode = document) {
     super();
-    const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-simulation-speed]')];
-    for (const button of buttons) {
-      button.addEventListener('click', () => {
-        const speed = Number(button.dataset.simulationSpeed);
-        if (![1, 2, 4, 8, 16].includes(speed)) return;
-        const simulationSpeed = speed as SimulationSpeed;
-        this.setActive(buttons, button);
-        this.emit('input:simulationSpeed', simulationSpeed);
+    const countSlider = root.querySelector<HTMLInputElement>('[data-agent-count]');
+    const countOutput = root.querySelector<HTMLOutputElement>('[data-agent-count-value]');
+    if (countSlider) {
+      countSlider.value = String(DEFAULT_SIMULATION_SETTINGS.agentCount);
+      const updateCountOutput = (): void => {
+        if (countOutput) countOutput.value = Number(countSlider.value).toLocaleString();
+      };
+      updateCountOutput();
+      countSlider.addEventListener('input', updateCountOutput, { signal: this.abortController.signal });
+      countSlider.addEventListener('change', () => {
+        this.emit('input:agentCount', Number(countSlider.value));
       }, { signal: this.abortController.signal });
+    }
+
+    const speedSlider = root.querySelector<HTMLInputElement>('[data-agent-speed]');
+    const speedOutput = root.querySelector<HTMLOutputElement>('[data-agent-speed-value]');
+    if (speedSlider) {
+      speedSlider.value = String(DEFAULT_SIMULATION_SETTINGS.agentSpeed);
+      speedSlider.addEventListener('input', () => {
+        const speed = Number(speedSlider.value);
+        if (speedOutput) speedOutput.value = `${speed}×`;
+        this.emit('input:agentSpeed', speed);
+      }, { signal: this.abortController.signal });
+      speedSlider.dispatchEvent(new Event('input'));
     }
 
     root.querySelector<HTMLButtonElement>('[data-add-infected]')?.addEventListener('click', () => {

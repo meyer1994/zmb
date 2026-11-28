@@ -1,7 +1,6 @@
 import type { WalkabilityMask } from './tiles.types.ts';
 import { tileLocalPosition, type TileZoomRange, xyzFromWorldPosition } from './utils.ts';
 
-const DEFAULT_DOT_COUNT = 10_000;
 const DOT_SPEED_MIN = 0.6;
 const DOT_SPEED_MAX = 1.5;
 const WANDER_RADIUS = 220;
@@ -10,8 +9,6 @@ const INFECTION_RATE = 0.6;
 const INFECTION_CHECK_INTERVAL = 0.25;
 const MAX_SIMULATION_STEP = 0.05;
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
-export type SimulationSpeed = 1 | 2 | 4 | 8 | 16;
-
 interface DotFrame { positions: Float32Array; infected: Uint8Array; count: number; stepCount: number; elapsedSeconds: number }
 interface SimulationTile { key: string; x: number; y: number; z: number; mask: WalkabilityMask }
 interface Point { x: number; z: number }
@@ -33,7 +30,7 @@ class SimulationRuntime {
   private startedAt: number | null = null;
   private completedSteps = 0;
   private elapsedSimulationSeconds = 0;
-  private speedScale: SimulationSpeed = 1;
+  private agentSpeed = 1;
   private infectionCheckTime = 0;
   private centerX = 0;
   private centerZ = 0;
@@ -58,12 +55,11 @@ class SimulationRuntime {
 
   get startTime(): number | null { return this.startedAt; }
   get stepCount(): number { return this.completedSteps; }
-  get speed(): SimulationSpeed { return this.speedScale; }
   get elapsedSeconds(): number { return this.elapsedSimulationSeconds; }
   get infections(): number { return this.infectedCount; }
 
-  setSpeed(speed: SimulationSpeed): void {
-    this.speedScale = speed;
+  setAgentSpeed(speed: number): void {
+    this.agentSpeed = speed;
   }
 
   addRandomInfectedDots(count = 10): number {
@@ -238,14 +234,14 @@ class SimulationRuntime {
 
       const currentX = this.positions[p];
       const currentZ = this.positions[p + 1];
-      let nextX = currentX + Math.cos(this.headings[i]) * this.speeds[i] * this.speedScale * step;
-      let nextZ = currentZ + Math.sin(this.headings[i]) * this.speeds[i] * this.speedScale * step;
+      let nextX = currentX + Math.cos(this.headings[i]) * this.speeds[i] * this.agentSpeed * step;
+      let nextZ = currentZ + Math.sin(this.headings[i]) * this.speeds[i] * this.agentSpeed * step;
       const dx = nextX - this.centerX;
       const dz = nextZ - this.centerZ;
       if (dx * dx + dz * dz > WANDER_RADIUS * WANDER_RADIUS) {
         this.headings[i] = Math.atan2(-dz, -dx) + (Math.random() - 0.5) * 0.7;
-        nextX = currentX + Math.cos(this.headings[i]) * this.speeds[i] * this.speedScale * step;
-        nextZ = currentZ + Math.sin(this.headings[i]) * this.speeds[i] * this.speedScale * step;
+        nextX = currentX + Math.cos(this.headings[i]) * this.speeds[i] * this.agentSpeed * step;
+        nextZ = currentZ + Math.sin(this.headings[i]) * this.speeds[i] * this.agentSpeed * step;
       }
 
       if (this.isValidPosition(nextX, nextZ)) {
@@ -334,7 +330,7 @@ type WorkerCommand =
   | { type: 'initialize'; count: number }
   | { type: 'start' }
   | { type: 'stop' }
-  | { type: 'set-speed'; speed: SimulationSpeed }
+  | { type: 'set-agent-speed'; speed: number }
   | { type: 'set-center'; x: number; z: number }
   | { type: 'reset'; x: number; z: number }
   | { type: 'set-zoom-range'; range: TileZoomRange }
@@ -396,8 +392,8 @@ workerScope.addEventListener('message', (event) => {
       if (loopTimer !== null) clearTimeout(loopTimer);
       loopTimer = null;
       break;
-    case 'set-speed':
-      runtime?.setSpeed(command.speed);
+    case 'set-agent-speed':
+      runtime?.setAgentSpeed(command.speed);
       break;
     case 'set-center':
       runtime?.setCenter(command.x, command.z);

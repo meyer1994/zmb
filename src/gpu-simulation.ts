@@ -263,7 +263,7 @@ export class GpuSimulation {
     this.running = false;
   }
 
-  setSpeed(speed: number): void {
+  setAgentSpeed(speed: number): void {
     this.speedUniform.value = speed;
   }
 

@@ -267,8 +267,19 @@ export class World {
 
   private ensureDotMeshes(count: number): void {
     if (this.dots?.count === count) return;
-    if (this.dots) this.scene.remove(this.dots);
-    if (this.glows) this.scene.remove(this.glows);
+    if (this.dots) {
+      this.scene.remove(this.dots);
+      this.dots.geometry.dispose();
+      const materials = Array.isArray(this.dots.material) ? this.dots.material : [this.dots.material];
+      for (const material of materials) material.dispose();
+    }
+    if (this.glows) {
+      this.scene.remove(this.glows);
+      this.glows.geometry.dispose();
+      const material = this.glows.material as THREE.MeshBasicMaterial;
+      material.map?.dispose();
+      material.dispose();
+    }
     const dotMaterial = new THREE.MeshStandardMaterial({
       color: '#ffffff',
       emissive: '#ffffff',

@@ -21,16 +21,18 @@
         <button class="location-chip" data-location="lisbon" type="button">LISBON</button>
         <button class="location-chip" data-location="tokyo" type="button">TOKYO</button>
       </nav>
-      <section class="simulation-speed" aria-label="Simulation speed">
-        <span class="speed-label">SIM SPEED</span>
-        <div class="speed-options" role="group" aria-label="Simulation speed multiplier">
-          <button class="speed-option is-active" type="button" data-simulation-speed="1" aria-pressed="true">1×</button>
-          <button class="speed-option" type="button" data-simulation-speed="2" aria-pressed="false">2×</button>
-          <button class="speed-option" type="button" data-simulation-speed="4" aria-pressed="false">4×</button>
-          <button class="speed-option" type="button" data-simulation-speed="8" aria-pressed="false">8×</button>
-          <button class="speed-option" type="button" data-simulation-speed="16" aria-pressed="false">16×</button>
-        </div>
-        <button class="speed-option" type="button" data-add-infected aria-label="Add 10 random infected dots">+10 INFECTED</button>
+      <section class="simulation-controls" aria-label="Simulation controls">
+        <label class="slider-control" for="agent-count">
+          <span>TOTAL AGENTS</span>
+          <output data-agent-count-value for="agent-count">10,000</output>
+        </label>
+        <input id="agent-count" class="simulation-slider" type="range" min="1000" max="50000" step="1000" value="10000" data-agent-count />
+        <label class="slider-control" for="agent-speed">
+          <span>AGENT SPEED</span>
+          <output data-agent-speed-value for="agent-speed">1×</output>
+        </label>
+        <input id="agent-speed" class="simulation-slider" type="range" min="0.25" max="16" step="0.25" value="1" data-agent-speed />
+        <button class="speed-option infected-button" type="button" data-add-infected aria-label="Add 10 random infected dots">+10 INFECTED</button>
       </section>
       <button class="simulation-reset" type="button" data-reset-simulation>RESET SIMULATION AT CENTER</button>
       <section class="map-style-picker" aria-label="Map style">
