@@ -67,6 +67,7 @@ export interface UIInputEvents {
   'input:addInfectedDots': (count: number) => void;
   'input:resetSimulation': () => void;
   'input:mapStyle': (style: WorldStyleName) => void;
+  'input:city': (key: string) => void;
 }
 
 /** Binds UI controls and emits typed input events for application features. */
@@ -148,27 +149,23 @@ export class UIInputs extends TypedEmitter<UIInputEvents> {
       this.emit('input:resetSimulation');
     }, { signal: this.abortController.signal });
 
-    const styleButtons = [...root.querySelectorAll<HTMLButtonElement>('[data-map-style]')];
-    for (const button of styleButtons) {
-      button.addEventListener('click', () => {
-        const style = button.dataset.mapStyle;
-        if (!style || !Object.hasOwn(WORLD_STYLES, style)) return;
-        const mapStyle = style as WorldStyleName;
-        this.setActive(styleButtons, button);
-        this.emit('input:mapStyle', mapStyle);
+    const citySelect = root.querySelector<HTMLSelectElement>('[data-city-select]');
+    citySelect?.addEventListener('change', () => {
+      this.emit('input:city', citySelect.value);
+    }, { signal: this.abortController.signal });
+
+    const styleSelect = root.querySelector<HTMLSelectElement>('[data-map-style]');
+    if (styleSelect) {
+      styleSelect.value = 'midnight';
+      styleSelect.addEventListener('change', () => {
+        const style = styleSelect.value;
+        if (!Object.hasOwn(WORLD_STYLES, style)) return;
+        this.emit('input:mapStyle', style as WorldStyleName);
       }, { signal: this.abortController.signal });
     }
   }
 
   dispose(): void {
     this.abortController.abort();
-  }
-
-  private setActive(buttons: HTMLButtonElement[], selected: HTMLButtonElement): void {
-    for (const button of buttons) {
-      const active = button === selected;
-      button.classList.toggle('is-active', active);
-      button.setAttribute('aria-pressed', String(active));
-    }
   }
 }

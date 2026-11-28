@@ -19,8 +19,28 @@ import { World, type WorldStyle, type WorldStyleName } from './world.ts';
 
 const cities = {
   'san-francisco': { lng: -122.405, lat: 37.789 },
+  'new-york': { lng: -74.006, lat: 40.7128 },
+  'los-angeles': { lng: -118.2437, lat: 34.0522 },
+  'chicago': { lng: -87.6298, lat: 41.8781 },
+  'mexico-city': { lng: -99.1332, lat: 19.4326 },
+  'rio-de-janeiro': { lng: -43.1729, lat: -22.9068 },
+  'buenos-aires': { lng: -58.3816, lat: -34.6037 },
   'lisbon': { lng: -9.1393, lat: 38.7223 },
+  'london': { lng: -0.1276, lat: 51.5072 },
+  'paris': { lng: 2.3522, lat: 48.8566 },
+  'amsterdam': { lng: 4.9041, lat: 52.3676 },
+  'berlin': { lng: 13.405, lat: 52.52 },
+  'rome': { lng: 12.4964, lat: 41.9028 },
+  'istanbul': { lng: 28.9784, lat: 41.0082 },
+  'cairo': { lng: 31.2357, lat: 30.0444 },
+  'nairobi': { lng: 36.8219, lat: -1.2921 },
+  'dubai': { lng: 55.2708, lat: 25.2048 },
+  'mumbai': { lng: 72.8777, lat: 19.076 },
+  'delhi': { lng: 77.209, lat: 28.6139 },
+  'singapore': { lng: 103.8198, lat: 1.3521 },
   'tokyo': { lng: 139.7671, lat: 35.6812 },
+  'seoul': { lng: 126.978, lat: 37.5665 },
+  'sydney': { lng: 151.2093, lat: -33.8688 },
 };
 type CityKey = keyof typeof cities;
 const TILE_BUFFER_RADIUS = 3;
@@ -36,7 +56,7 @@ export class Game {
   private simulation!: Simulation;
   private mapOrigin: MapOrigin = cities['san-francisco'];
   private cityKey: CityKey = 'san-francisco';
-  private mapStyle: WorldStyleName | WorldStyle = 'default';
+  private mapStyle: WorldStyleName | WorldStyle = 'midnight';
   private tileZoomRange: TileZoomRange = DEFAULT_TILE_ZOOM_RANGE;
   private targetTileKeys = new Set<string>();
   private displayedTileKeys = new Set<string>();
@@ -90,6 +110,9 @@ export class Game {
     this.uiInputs.on('input:addInfectedDots', (count) => this.simulation.addRandomInfectedDots(count));
     this.uiInputs.on('input:resetSimulation', () => this.resetSimulationAtViewCenter());
     this.uiInputs.on('input:mapStyle', (style) => this.setStyle(style));
+    this.uiInputs.on('input:city', (key) => {
+      if (Object.hasOwn(cities, key)) this.setCity(key as CityKey);
+    });
 
     // hook simulation to the view
     this.simulation.on('update:dots', (frame) => this.world.updateDots(frame));
@@ -105,12 +128,6 @@ export class Game {
       this.commitTileSetIfReady();
     });
 
-    document.querySelectorAll<HTMLButtonElement>('.location-chip').forEach((button) => {
-      button.addEventListener('click', () => {
-        const key = button.dataset.location;
-        if (key && key in cities) this.setCity(key as CityKey);
-      });
-    });
     window.addEventListener('resize', () => this.world.resize(window.innerWidth, window.innerHeight));
 
     const [maxZoom] = await Promise.all([this.tiles.initialize(), this.world.initialize()]);
@@ -221,12 +238,8 @@ export class Game {
     const position = worldPositionFromLngLat(this.mapOrigin.lng, this.mapOrigin.lat);
     this.simulation.setCenter(position.x, position.z);
     this.camera.focusAt(0, 0, DEFAULT_CAMERA_DISTANCE);
-    document.querySelectorAll<HTMLButtonElement>('.location-chip').forEach((button) => {
-      const selected = button.dataset.location === key;
-      button.classList.toggle('is-active', selected);
-      if (selected) button.setAttribute('aria-current', 'location');
-      else button.removeAttribute('aria-current');
-    });
+    const citySelect = document.querySelector<HTMLSelectElement>('[data-city-select]');
+    if (citySelect) citySelect.value = key;
     this.updateCoordinateReadout(this.mapOrigin);
   }
 

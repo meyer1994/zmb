@@ -34,6 +34,32 @@ export interface WorldStyle {
   dots: { body: string; emissive: string; glow: string };
 }
 
+type ThemePalette = {
+  background: string;
+  light: readonly [sky: string, ground: string, sunlight: string];
+  floors: readonly [base: string, grass: string, parks: string, water: string, streets: string, paths: string, bridges: string];
+  buildings: readonly [base: readonly [number, number, number], shade: readonly [number, number, number], tintHeight: number];
+  hoveredBuilding: string;
+  dots: readonly [body: string, emissive: string, glow: string];
+};
+
+function makeTheme(palette: ThemePalette): WorldStyle {
+  const [sky, ground, sunlight] = palette.light;
+  const [baseColor, grass, parks, water, streets, paths, bridges] = palette.floors;
+  const [buildingColor, heightShade, tintHeight] = palette.buildings;
+  const [body, emissive, glow] = palette.dots;
+  return {
+    background: palette.background,
+    hemisphereSky: sky,
+    hemisphereGround: ground,
+    sunlight,
+    floors: { baseColor, layerColors: { grass, parks, water, streets, paths, bridges } },
+    buildings: { baseColor: buildingColor, heightShade, tintHeight },
+    hoveredBuilding: palette.hoveredBuilding,
+    dots: { body, emissive, glow },
+  };
+}
+
 export const WORLD_STYLES = {
   default: {
     background: '#dce3d5',
@@ -95,11 +121,91 @@ export const WORLD_STYLES = {
     hoveredBuilding: '#d65a35',
     dots: { body: '#e87955', emissive: '#c84b31', glow: '#e46a4c' },
   },
+  ocean: makeTheme({
+    background: '#10202d',
+    light: ['#b8e2ec', '#294453', '#b0dce5'],
+    floors: ['#344b56', '#416b68', '#548d7d', '#397f99', '#59656b', '#b2a88c', '#657178'],
+    buildings: [[0.57, 0.69, 0.72], [0.14, 0.20, 0.22], 19],
+    hoveredBuilding: '#f5d76e',
+    dots: ['#ffc88b', '#ff794e', '#ff9870'],
+  }),
+  forest: makeTheme({
+    background: '#18241d',
+    light: ['#c0d2ae', '#354638', '#d6e2ba'],
+    floors: ['#344236', '#456246', '#618151', '#3d6970', '#555c53', '#9c9275', '#5c6259'],
+    buildings: [[0.57, 0.66, 0.51], [0.16, 0.20, 0.13], 18],
+    hoveredBuilding: '#d5ef77',
+    dots: ['#f2c879', '#f08a42', '#f7a45e'],
+  }),
+  sunset: makeTheme({
+    background: '#382632',
+    light: ['#ffd0aa', '#59404b', '#ffc18f'],
+    floors: ['#62464c', '#6d6849', '#8a7650', '#52717b', '#725b5a', '#c08b69', '#805f5b'],
+    buildings: [[0.75, 0.55, 0.45], [0.20, 0.12, 0.11], 17],
+    hoveredBuilding: '#ffe28a',
+    dots: ['#ffd096', '#ff674f', '#ff8b68'],
+  }),
+  rose: makeTheme({
+    background: '#30252f',
+    light: ['#e6c6d5', '#4f3a4b', '#e9bfd0'],
+    floors: ['#51404d', '#66504f', '#80605f', '#4a6472', '#64545e', '#a88a82', '#705d64'],
+    buildings: [[0.68, 0.52, 0.61], [0.18, 0.12, 0.17], 18],
+    hoveredBuilding: '#ffc2a1',
+    dots: ['#ffd1a8', '#fa6b78', '#ff8a91'],
+  }),
+  arctic: makeTheme({
+    background: '#e4eef2',
+    light: ['#ffffff', '#718896', '#f4fbff'],
+    floors: ['#c9d9df', '#9fb7ae', '#b5c9a5', '#78a9ba', '#a0adb2', '#d0c4a8', '#8b9ca3'],
+    buildings: [[0.68, 0.79, 0.83], [0.13, 0.17, 0.19], 22],
+    hoveredBuilding: '#dd865e',
+    dots: ['#f7b38a', '#ed654b', '#ff8b71'],
+  }),
+  desert: makeTheme({
+    background: '#e7d7b7',
+    light: ['#fff2d2', '#8f795c', '#ffedc5'],
+    floors: ['#d4bf99', '#9f9b67', '#b7a96a', '#78a3a0', '#a39780', '#d2ad76', '#958c78'],
+    buildings: [[0.79, 0.66, 0.48], [0.17, 0.12, 0.08], 19],
+    hoveredBuilding: '#547b68',
+    dots: ['#f4a274', '#dc5145', '#ed795d'],
+  }),
+  cyberpunk: makeTheme({
+    background: '#180f2b',
+    light: ['#d8bcff', '#33234b', '#ffb6f0'],
+    floors: ['#302344', '#3e5b52', '#536b53', '#315d78', '#51435e', '#8a6681', '#51475d'],
+    buildings: [[0.51, 0.38, 0.67], [0.15, 0.10, 0.22], 23],
+    hoveredBuilding: '#f5ff4f',
+    dots: ['#fcffa2', '#fb3cff', '#00e5ff'],
+  }),
+  slate: makeTheme({
+    background: '#252b31',
+    light: ['#c8d0d5', '#414b52', '#d2d7d9'],
+    floors: ['#454d52', '#59665c', '#6a7760', '#456b78', '#5b6266', '#918d7d', '#686f72'],
+    buildings: [[0.63, 0.66, 0.67], [0.17, 0.18, 0.18], 20],
+    hoveredBuilding: '#e7c66a',
+    dots: ['#ffd09a', '#f27652', '#ff9a75'],
+  }),
+  copper: makeTheme({
+    background: '#2d201b',
+    light: ['#e7c5a2', '#4b3830', '#f0c396'],
+    floors: ['#514037', '#526346', '#6c7750', '#456b70', '#65564a', '#ad8661', '#6e5c4c'],
+    buildings: [[0.72, 0.48, 0.32], [0.19, 0.11, 0.07], 18],
+    hoveredBuilding: '#c9e07a',
+    dots: ['#ffd08a', '#f06c43', '#ff8b60'],
+  }),
+  emerald: makeTheme({
+    background: '#102723',
+    light: ['#b8e6d2', '#234840', '#c2ead8'],
+    floors: ['#2e4b40', '#3b6851', '#5b8057', '#327976', '#4c6258', '#9f9b77', '#53665d'],
+    buildings: [[0.45, 0.68, 0.56], [0.11, 0.19, 0.14], 21],
+    hoveredBuilding: '#f5d567',
+    dots: ['#ffd18e', '#ff704b', '#ff9770'],
+  }),
 } satisfies Record<string, WorldStyle>;
 
 export type WorldStyleName = keyof typeof WORLD_STYLES;
-/** Backwards-compatible export for the original palette, now the default preset. */
-export const WORLD_STYLE = WORLD_STYLES.default;
+/** Default palette used by new World instances. */
+export const WORLD_STYLE = WORLD_STYLES.midnight;
 
 /** Three.js renderer; the WebGL renderer frustum-culls active tile meshes automatically. */
 export class World {

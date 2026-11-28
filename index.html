@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#dce3d5" />
+    <meta name="theme-color" content="#17212b" />
     <meta name="description" content="A Three.js 3D building viewer powered by OpenFreeMap vector tiles." />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>Blockworld — 3D Buildings</title>
@@ -15,65 +15,116 @@
         <div class="brand"><span class="status-mark">B</span><span>BLOCKWORLD <i>// BUILDING VIEWER</i></span></div>
         <div class="map-readout"><span id="coordinates">—</span></div>
       </header>
-      <nav class="location-picker" aria-label="Jump to a city">
-        <span class="picker-label">CITY</span>
-        <button class="location-chip is-active" data-location="san-francisco" type="button">SAN FRANCISCO</button>
-        <button class="location-chip" data-location="lisbon" type="button">LISBON</button>
-        <button class="location-chip" data-location="tokyo" type="button">TOKYO</button>
-      </nav>
-      <section class="simulation-controls" aria-label="Simulation controls">
-        <div class="simulation-field">
-          <label class="slider-control" for="agent-count">
-            <span>TOTAL AGENTS</span>
-            <output data-agent-count-value for="agent-count">10,000</output>
-          </label>
-          <input id="agent-count" class="simulation-slider" type="range" min="1000" max="50000" step="1000" value="10000" data-agent-count />
-        </div>
-        <div class="simulation-field">
-          <label class="slider-control" for="agent-speed">
-            <span>AGENT SPEED</span>
-            <output data-agent-speed-value for="agent-speed">1×</output>
-          </label>
-          <input id="agent-speed" class="simulation-slider" type="range" min="0.25" max="16" step="0.25" value="1" data-agent-speed />
-        </div>
-        <div class="simulation-field">
-          <label class="slider-control" for="infection-radius">
-            <span>INFECTION RADIUS</span>
-            <output data-infection-radius-value for="infection-radius">0.25</output>
-          </label>
-          <input id="infection-radius" class="simulation-slider" type="range" min="0.1" max="0.5" step="0.05" value="0.25" data-infection-radius />
-        </div>
-        <div class="simulation-field">
-          <label class="slider-control" for="infection-rate">
-            <span>INFECTION RATE</span>
-            <output data-infection-rate-value for="infection-rate">0.6</output>
-          </label>
-          <input id="infection-rate" class="simulation-slider" type="range" min="0.05" max="2" step="0.05" value="0.6" data-infection-rate />
-        </div>
-        <div class="simulation-field">
-          <label class="slider-control" for="initial-infected-count" title="Applied when the simulation is reset">
-            <span>INITIAL INFECTED</span>
-            <output data-initial-infected-count-value for="initial-infected-count">1</output>
-          </label>
-          <input id="initial-infected-count" class="simulation-slider" type="range" min="1" max="100" step="1" value="1" data-initial-infected-count />
-        </div>
-        <div class="infected-buttons" aria-label="Add infected agents">
-          <button class="speed-option infected-button" type="button" data-add-infected="1" aria-label="Add 1 infected agent">+1</button>
-          <button class="speed-option infected-button" type="button" data-add-infected="5" aria-label="Add 5 infected agents">+5</button>
-          <button class="speed-option infected-button" type="button" data-add-infected="10" aria-label="Add 10 infected agents">+10</button>
-          <button class="speed-option infected-button" type="button" data-add-infected="50" aria-label="Add 50 infected agents">+50</button>
-          <button class="speed-option infected-button" type="button" data-add-infected="100" aria-label="Add 100 infected agents">+100</button>
-        </div>
-      </section>
-      <button class="simulation-reset" type="button" data-reset-simulation>RESET SIMULATION AT CENTER</button>
-      <section class="map-style-picker" aria-label="Map style">
-        <span class="speed-label">MAP STYLE</span>
-        <div class="speed-options" role="group" aria-label="Choose map style">
-          <button class="speed-option is-active" type="button" data-map-style="default" aria-pressed="true">DEFAULT</button>
-          <button class="speed-option" type="button" data-map-style="midnight" aria-pressed="false">MIDNIGHT</button>
-          <button class="speed-option" type="button" data-map-style="parchment" aria-pressed="false">PARCHMENT</button>
-        </div>
-      </section>
+      <div class="control-panel">
+        <section class="world-controls" aria-label="World settings">
+          <h2 class="control-section-title">WORLD</h2>
+          <div class="location-picker">
+            <label class="picker-label" for="city-select">CITY</label>
+            <select id="city-select" class="world-select city-select" data-city-select>
+              <optgroup label="North America">
+                <option value="san-francisco" selected>San Francisco</option>
+                <option value="new-york">New York</option>
+                <option value="los-angeles">Los Angeles</option>
+                <option value="chicago">Chicago</option>
+                <option value="mexico-city">Mexico City</option>
+              </optgroup>
+              <optgroup label="South America">
+                <option value="rio-de-janeiro">Rio de Janeiro</option>
+                <option value="buenos-aires">Buenos Aires</option>
+              </optgroup>
+              <optgroup label="Europe">
+                <option value="lisbon">Lisbon</option>
+                <option value="london">London</option>
+                <option value="paris">Paris</option>
+                <option value="amsterdam">Amsterdam</option>
+                <option value="berlin">Berlin</option>
+                <option value="rome">Rome</option>
+                <option value="istanbul">Istanbul</option>
+              </optgroup>
+              <optgroup label="Africa & Middle East">
+                <option value="cairo">Cairo</option>
+                <option value="nairobi">Nairobi</option>
+                <option value="dubai">Dubai</option>
+              </optgroup>
+              <optgroup label="Asia & Oceania">
+                <option value="tokyo">Tokyo</option>
+                <option value="mumbai">Mumbai</option>
+                <option value="delhi">Delhi</option>
+                <option value="singapore">Singapore</option>
+                <option value="seoul">Seoul</option>
+                <option value="sydney">Sydney</option>
+              </optgroup>
+            </select>
+          </div>
+          <section class="map-style-picker" aria-label="Map style">
+            <label class="map-style-label" for="map-style">STYLE</label>
+            <select id="map-style" class="world-select map-style-select" data-map-style>
+              <option value="default">DAYLIGHT</option>
+              <option value="midnight" selected>MIDNIGHT</option>
+              <option value="parchment">PARCHMENT</option>
+              <option value="ocean">OCEAN</option>
+              <option value="forest">FOREST</option>
+              <option value="sunset">SUNSET</option>
+              <option value="rose">ROSE</option>
+              <option value="arctic">ARCTIC</option>
+              <option value="desert">DESERT</option>
+              <option value="cyberpunk">CYBERPUNK</option>
+              <option value="slate">SLATE</option>
+              <option value="copper">COPPER</option>
+              <option value="emerald">EMERALD</option>
+            </select>
+          </section>
+        </section>
+        <section class="simulation-controls" aria-label="Simulation settings">
+          <h2 class="control-section-title">SIMULATION</h2>
+          <div class="simulation-field">
+            <label class="slider-control" for="agent-count">
+              <span>TOTAL AGENTS</span>
+              <output data-agent-count-value for="agent-count">10,000</output>
+            </label>
+            <input id="agent-count" class="simulation-slider" type="range" min="1000" max="50000" step="1000" value="10000" data-agent-count />
+          </div>
+          <div class="simulation-field">
+            <label class="slider-control" for="agent-speed">
+              <span>AGENT SPEED</span>
+              <output data-agent-speed-value for="agent-speed">1×</output>
+            </label>
+            <input id="agent-speed" class="simulation-slider" type="range" min="0.25" max="16" step="0.25" value="1" data-agent-speed />
+          </div>
+          <div class="simulation-field">
+            <label class="slider-control" for="infection-radius">
+              <span>INFECTION RADIUS</span>
+              <output data-infection-radius-value for="infection-radius">0.25</output>
+            </label>
+            <input id="infection-radius" class="simulation-slider" type="range" min="0.1" max="0.5" step="0.05" value="0.25" data-infection-radius />
+          </div>
+          <div class="simulation-field">
+            <label class="slider-control" for="infection-rate">
+              <span>INFECTION RATE</span>
+              <output data-infection-rate-value for="infection-rate">0.6</output>
+            </label>
+            <input id="infection-rate" class="simulation-slider" type="range" min="0.05" max="2" step="0.05" value="0.6" data-infection-rate />
+          </div>
+          <div class="simulation-field">
+            <label class="slider-control" for="initial-infected-count" title="Applied when the simulation is reset">
+              <span>INITIAL INFECTED</span>
+              <output data-initial-infected-count-value for="initial-infected-count">1</output>
+            </label>
+            <input id="initial-infected-count" class="simulation-slider" type="range" min="1" max="100" step="1" value="1" data-initial-infected-count />
+          </div>
+          <div class="infected-control">
+            <span class="slider-control">ADD INFECTED</span>
+            <div class="infected-buttons" role="group" aria-label="Add infected agents">
+              <button class="infected-option" type="button" data-add-infected="1" aria-label="Add 1 infected agent">+1</button>
+              <button class="infected-option" type="button" data-add-infected="5" aria-label="Add 5 infected agents">+5</button>
+              <button class="infected-option" type="button" data-add-infected="10" aria-label="Add 10 infected agents">+10</button>
+              <button class="infected-option" type="button" data-add-infected="50" aria-label="Add 50 infected agents">+50</button>
+              <button class="infected-option" type="button" data-add-infected="100" aria-label="Add 100 infected agents">+100</button>
+            </div>
+          </div>
+          <button class="simulation-reset" type="button" data-reset-simulation>RESET AT CENTER</button>
+        </section>
+      </div>
       <aside class="help-panel">
         <strong>CAMERA</strong>
         <span>Drag to pan · Right-drag to rotate · Scroll to zoom</span>

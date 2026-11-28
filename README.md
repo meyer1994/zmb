@@ -19,9 +19,8 @@ type-checks before bundling).
 - Drag to pan; right-drag, middle-drag, or Shift + left-drag to rotate.
 - Scroll to zoom. The camera limits how close you can zoom.
 - Use WASD or arrow keys to move; `+` / `-` to zoom; `R` to reset.
-- Choose San Francisco, Lisbon, or Tokyo; adjust agents, speed, and infection
-  settings with the sliders. Add infected agents with the +1/+5/+10/+50/+100
-  buttons.
+- Choose a city and one of 13 map themes; adjust agents, speed, and infection
+  settings with sliders. Add infected agents with the +1/+5/+10/+50/+100 buttons.
 - Hover a building to highlight it.
 
 ## Architecture
