@@ -40,3 +40,10 @@ pnpm preview        # Preview the production build
 - Keep responsibilities typed and modular: `Game` gets its render root from a CSS selector, wires `input:*` events to `CameraController`, and uses `utils.xyzFromCamera()` on camera updates to call `Tiles.load(x, y, z)`. `tile:ready` updates `World` and `Simulation` incrementally, and `Simulation.update:dot` updates the dot instances in `World`; wire both through `Game`. Do not add tile-view or tile-removal events.
 - Vector-tile decoding, building bounds/normals, floor-texture rasterization, and walkability-mask generation run in a Web Worker. Keep GPU mesh creation on the main thread and let Three.js frustum-cull tile meshes.
 - The camera stores scene-space focus and zoom coordinates; `utils.ts` translates them into normalized Web Mercator, lat/lng, and XYZ. `Tiles` streams the resulting coordinates without retaining decoded tile data; `World` and `Simulation` keep only currently requested tile meshes/masks. Tile detail is capped at the source maximum and coarsens to z13 when zoomed out.
+
+## Existing library API (quick reference)
+
+- Earcut — 2D polygon triangulation, including polygons with holes. API: `earcut()`, `flatten()`, `deviation()`, `refine()`.
+- Three.js — 3D scene graph, geometry, rendering, and math utilities. Polygon API: `ShapeUtils.area()`, `ShapeUtils.isClockWise()`, `ShapeUtils.triangulateShape()`; `Triangle.getArea()`, `Triangle.containsPoint()`.
+- Three.js geometry: `BufferGeometry.setAttribute()`, `setIndex()`, `computeVertexNormals()`, `computeBoundingBox()`, `computeBoundingSphere()`, `dispose()`; `BufferAttribute.getX()`, `getY()`, `getZ()`, `setXYZ()`.
+- Three.js transforms: `Vector2/Vector3.set()`, `add()`, `sub()`, `length()`, `normalize()`, `distanceTo()`.
