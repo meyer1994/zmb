@@ -1,7 +1,14 @@
 import { TypedEmitter } from 'tiny-typed-emitter';
 
-import { DEFAULT_SIMULATION_SETTINGS } from './simulation.ts';
+import { DEFAULT_SIMULATION_SETTINGS, SIMULATION_SETTING_RANGES } from './simulation.settings.ts';
 import { WORLD_STYLES, type WorldStyleName } from './world.ts';
+
+function configureSlider(slider: HTMLInputElement, range: { min: number; max: number; step: number }, value: number): void {
+  slider.min = String(range.min);
+  slider.max = String(range.max);
+  slider.step = String(range.step);
+  slider.value = String(value);
+}
 
 export interface KeyboardInputEvents {
   'input:zoomStep': (direction: number) => void;
@@ -54,7 +61,10 @@ export class KeyboardInputs extends TypedEmitter<KeyboardInputEvents> {
 export interface UIInputEvents {
   'input:agentCount': (count: number) => void;
   'input:agentSpeed': (speed: number) => void;
-  'input:addInfectedDots': () => void;
+  'input:infectionRadius': (radius: number) => void;
+  'input:infectionRate': (rate: number) => void;
+  'input:initialInfectedCount': (count: number) => void;
+  'input:addInfectedDots': (count: number) => void;
   'input:resetSimulation': () => void;
   'input:mapStyle': (style: WorldStyleName) => void;
 }
@@ -68,7 +78,7 @@ export class UIInputs extends TypedEmitter<UIInputEvents> {
     const countSlider = root.querySelector<HTMLInputElement>('[data-agent-count]');
     const countOutput = root.querySelector<HTMLOutputElement>('[data-agent-count-value]');
     if (countSlider) {
-      countSlider.value = String(DEFAULT_SIMULATION_SETTINGS.agentCount);
+      configureSlider(countSlider, SIMULATION_SETTING_RANGES.agentCount, DEFAULT_SIMULATION_SETTINGS.agentCount);
       const updateCountOutput = (): void => {
         if (countOutput) countOutput.value = Number(countSlider.value).toLocaleString();
       };
@@ -82,7 +92,7 @@ export class UIInputs extends TypedEmitter<UIInputEvents> {
     const speedSlider = root.querySelector<HTMLInputElement>('[data-agent-speed]');
     const speedOutput = root.querySelector<HTMLOutputElement>('[data-agent-speed-value]');
     if (speedSlider) {
-      speedSlider.value = String(DEFAULT_SIMULATION_SETTINGS.agentSpeed);
+      configureSlider(speedSlider, SIMULATION_SETTING_RANGES.agentSpeed, DEFAULT_SIMULATION_SETTINGS.agentSpeed);
       speedSlider.addEventListener('input', () => {
         const speed = Number(speedSlider.value);
         if (speedOutput) speedOutput.value = `${speed}×`;
@@ -91,9 +101,48 @@ export class UIInputs extends TypedEmitter<UIInputEvents> {
       speedSlider.dispatchEvent(new Event('input'));
     }
 
-    root.querySelector<HTMLButtonElement>('[data-add-infected]')?.addEventListener('click', () => {
-      this.emit('input:addInfectedDots');
-    }, { signal: this.abortController.signal });
+    const infectionRadiusSlider = root.querySelector<HTMLInputElement>('[data-infection-radius]');
+    const infectionRadiusOutput = root.querySelector<HTMLOutputElement>('[data-infection-radius-value]');
+    if (infectionRadiusSlider) {
+      configureSlider(infectionRadiusSlider, SIMULATION_SETTING_RANGES.infectionRadius, DEFAULT_SIMULATION_SETTINGS.infectionRadius);
+      infectionRadiusSlider.addEventListener('input', () => {
+        const radius = Number(infectionRadiusSlider.value);
+        if (infectionRadiusOutput) infectionRadiusOutput.value = radius.toFixed(2);
+        this.emit('input:infectionRadius', radius);
+      }, { signal: this.abortController.signal });
+      infectionRadiusSlider.dispatchEvent(new Event('input'));
+    }
+
+    const infectionRateSlider = root.querySelector<HTMLInputElement>('[data-infection-rate]');
+    const infectionRateOutput = root.querySelector<HTMLOutputElement>('[data-infection-rate-value]');
+    if (infectionRateSlider) {
+      configureSlider(infectionRateSlider, SIMULATION_SETTING_RANGES.infectionRate, DEFAULT_SIMULATION_SETTINGS.infectionRate);
+      infectionRateSlider.addEventListener('input', () => {
+        const rate = Number(infectionRateSlider.value);
+        if (infectionRateOutput) infectionRateOutput.value = rate.toFixed(2);
+        this.emit('input:infectionRate', rate);
+      }, { signal: this.abortController.signal });
+      infectionRateSlider.dispatchEvent(new Event('input'));
+    }
+
+    const initialInfectedSlider = root.querySelector<HTMLInputElement>('[data-initial-infected-count]');
+    const initialInfectedOutput = root.querySelector<HTMLOutputElement>('[data-initial-infected-count-value]');
+    if (initialInfectedSlider) {
+      configureSlider(initialInfectedSlider, SIMULATION_SETTING_RANGES.initialInfectedCount, DEFAULT_SIMULATION_SETTINGS.initialInfectedCount);
+      initialInfectedSlider.addEventListener('input', () => {
+        const count = Number(initialInfectedSlider.value);
+        if (initialInfectedOutput) initialInfectedOutput.value = String(count);
+        this.emit('input:initialInfectedCount', count);
+      }, { signal: this.abortController.signal });
+      initialInfectedSlider.dispatchEvent(new Event('input'));
+    }
+
+    root.querySelectorAll<HTMLButtonElement>('[data-add-infected]').forEach((button) => {
+      button.addEventListener('click', () => {
+        const count = Number(button.dataset.addInfected);
+        if (Number.isInteger(count) && count > 0) this.emit('input:addInfectedDots', count);
+      }, { signal: this.abortController.signal });
+    });
 
     root.querySelector<HTMLButtonElement>('[data-reset-simulation]')?.addEventListener('click', () => {
       this.emit('input:resetSimulation');

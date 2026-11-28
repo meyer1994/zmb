@@ -3,6 +3,7 @@ import {
   atomicLoad,
   atomicMax,
   atomicStore,
+  Break,
   ceil,
   clamp,
   cos,
@@ -27,21 +28,22 @@ import {
 } from 'three/tsl';
 import * as THREE from 'three/webgpu';
 
+import { DEFAULT_SIMULATION_SETTINGS, SIMULATION_SETTING_RANGES } from './simulation.settings.ts';
 import type { LoadedTile, WalkabilityMask } from './tiles.types.ts';
 import { tileLocalPosition, tileSpan, type TileZoomRange, xyzFromWorldPosition } from './utils.ts';
 
 const WANDER_RADIUS = 220;
-const INFECTION_RADIUS = 0.25;
-const INFECTION_RATE = 0.6;
+const INFECTION_GRID_CELL_SIZE = DEFAULT_SIMULATION_SETTINGS.infectionRadius;
 const DOT_RADIUS = 0.05;
 const DOT_SPEED_MIN = 0.6;
 const DOT_SPEED_MAX = 1.5;
 const GRID_RESOLUTION = 512;
 const GRID_SIZE = GRID_RESOLUTION * GRID_RESOLUTION;
 const GRID_CELL_SIZE = (WANDER_RADIUS * 2) / GRID_RESOLUTION;
-const INFECTION_GRID_RESOLUTION = Math.ceil((WANDER_RADIUS * 2) / INFECTION_RADIUS);
+const INFECTION_GRID_RESOLUTION = Math.ceil((WANDER_RADIUS * 2) / INFECTION_GRID_CELL_SIZE);
 const INFECTION_GRID_SIZE = INFECTION_GRID_RESOLUTION * INFECTION_GRID_RESOLUTION;
 const INFECTION_CELL_SIZE = (WANDER_RADIUS * 2) / INFECTION_GRID_RESOLUTION;
+const INFECTION_GRID_SEARCH_CELLS = Math.ceil(SIMULATION_SETTING_RANGES.infectionRadius.max / INFECTION_CELL_SIZE);
 const MAX_SIMULATION_STEP = 0.05;
 const MAX_SUBSTEPS = 16;
 const DEFAULT_ZOOM_RANGE: TileZoomRange = { minZoom: 13, maxZoom: 14 };
@@ -56,7 +58,9 @@ export class GpuSimulation {
   private readonly walkabilityGrid;
   private readonly stepUniform = uniform(1 / 30);
   private computeAccumulator = 0;
-  private readonly speedUniform = uniform(1);
+  private readonly speedUniform = uniform(DEFAULT_SIMULATION_SETTINGS.agentSpeed);
+  private readonly infectionRadiusUniform = uniform(DEFAULT_SIMULATION_SETTINGS.infectionRadius);
+  private readonly infectionRateUniform = uniform(DEFAULT_SIMULATION_SETTINGS.infectionRate);
   private readonly agentCenterUniform = uniform(new THREE.Vector2());
   private readonly timeUniform = uniform(0);
   private readonly seedCountUniform = uniform(0);
@@ -78,6 +82,7 @@ export class GpuSimulation {
   private centerX = 0;
   private centerZ = 0;
   private manualInfectionCount = 0;
+  private initialInfectedCount: number;
   private running = false;
   private maskTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -85,7 +90,9 @@ export class GpuSimulation {
     private readonly renderer: THREE.WebGPURenderer,
     private readonly scene: THREE.Scene,
     readonly count: number,
+    initialInfectedCount: number = DEFAULT_SIMULATION_SETTINGS.initialInfectedCount,
   ) {
+    this.initialInfectedCount = initialInfectedCount;
     const initialPositions = new Float32Array(count * 3);
     const initialStates = new Float32Array(count * 4);
     this.positionData = initialPositions;
@@ -101,8 +108,7 @@ export class GpuSimulation {
       initialStates[id * 4 + 2] = Math.random() * 2;
       initialStates[id * 4 + 3] = 0;
     }
-    // Ensure a single patient zero even if the random index test above missed.
-    initialStates[3] = 1;
+    this.seedInitialInfections();
 
     this.positions = instancedArray(initialPositions, 'vec3');
     this.states = instancedArray(initialStates, 'vec4');
@@ -116,8 +122,8 @@ export class GpuSimulation {
     this.populateGridCompute = Fn(() => {
       const position = this.positions.element(instanceIndex);
       const state = this.states.element(instanceIndex);
-      const cellX = int(floor(position.x.sub(this.agentCenterUniform.x).add(WANDER_RADIUS).div(INFECTION_CELL_SIZE)));
-      const cellZ = int(floor(position.z.sub(this.agentCenterUniform.y).add(WANDER_RADIUS).div(INFECTION_CELL_SIZE)));
+      const cellX = int(clamp(floor(position.x.sub(this.agentCenterUniform.x).add(WANDER_RADIUS).div(INFECTION_CELL_SIZE)), 0, INFECTION_GRID_RESOLUTION - 1));
+      const cellZ = int(clamp(floor(position.z.sub(this.agentCenterUniform.y).add(WANDER_RADIUS).div(INFECTION_CELL_SIZE)), 0, INFECTION_GRID_RESOLUTION - 1));
       const cellIndex = uint(cellZ.mul(INFECTION_GRID_RESOLUTION).add(cellX));
       If(state.w.greaterThan(0.5), () => {
         atomicMax(this.infectionGrid.element(cellIndex), uint(instanceIndex).add(uint(1)));
@@ -134,8 +140,8 @@ export class GpuSimulation {
       const contactCellX = int(floor(position.x.sub(this.agentCenterUniform.x).add(WANDER_RADIUS).div(INFECTION_CELL_SIZE)));
       const contactCellZ = int(floor(position.z.sub(this.agentCenterUniform.y).add(WANDER_RADIUS).div(INFECTION_CELL_SIZE)));
 
-      Loop({ start: int(-1), end: int(2), type: 'int', condition: '<' }, ({ i: dz }) => {
-        Loop({ start: int(-1), end: int(2), type: 'int', condition: '<' }, ({ i: dx }) => {
+      Loop({ start: int(-INFECTION_GRID_SEARCH_CELLS), end: int(INFECTION_GRID_SEARCH_CELLS + 1), type: 'int', condition: '<' }, ({ i: dz }) => {
+        Loop({ start: int(-INFECTION_GRID_SEARCH_CELLS), end: int(INFECTION_GRID_SEARCH_CELLS + 1), type: 'int', condition: '<' }, ({ i: dx }) => {
           const sampleX = contactCellX.add(dx);
           const sampleZ = contactCellZ.add(dz);
           const inGrid = sampleX.greaterThanEqual(0)
@@ -148,22 +154,16 @@ export class GpuSimulation {
             If(infectedAgent.greaterThan(uint(0)), () => {
               const otherPosition = this.positions.element(infectedAgent.sub(uint(1)));
               const distance = position.sub(otherPosition).length();
-              If(distance.lessThan(INFECTION_RADIUS), () => nearbyInfected.addAssign(uint(1)));
+              If(distance.lessThan(this.infectionRadiusUniform), () => nearbyInfected.addAssign(uint(1)));
             });
           });
         });
       });
 
       If(state.w.lessThan(0.5).and(nearbyInfected.greaterThan(uint(0))), () => {
-        const chance = min(float(nearbyInfected).mul(INFECTION_RATE).mul(simulationDelta), 1);
+        const chance = min(float(nearbyInfected).mul(this.infectionRateUniform).mul(simulationDelta), 1);
         const roll = hash(float(instanceIndex).add(this.frameUniform).add(7919));
         If(roll.lessThan(chance), () => state.w.assign(1));
-      });
-
-      If(this.seedCountUniform.greaterThan(0), () => {
-        const seedChance = this.seedCountUniform.div(count);
-        const seedRoll = hash(float(instanceIndex).add(this.seedSaltUniform));
-        If(state.w.lessThan(0.5).and(seedRoll.lessThan(seedChance)), () => state.w.assign(1));
       });
 
       Loop({ start: int(0), end: substeps, type: 'int', condition: '<' }, () => {
@@ -223,10 +223,18 @@ export class GpuSimulation {
     })().compute(count);
 
     this.infectSeedsCompute = Fn(() => {
-      const state = this.states.element(instanceIndex);
-      const roll = hash(float(instanceIndex).add(this.seedSaltUniform));
-      If(state.w.lessThan(0.5).and(roll.lessThan(this.seedCountUniform.div(count))), () => state.w.assign(1));
-    })().compute(count);
+      const added = uint(0).toVar();
+      const target = uint(this.seedCountUniform);
+      Loop({ start: int(0), end: int(count), type: 'int', condition: '<' }, ({ i }) => {
+        const agentIndex = int(i.mul(7919).add(int(this.seedSaltUniform)).mod(count));
+        const state = this.states.element(uint(agentIndex));
+        If(state.w.lessThan(0.5).and(added.lessThan(target)), () => {
+          state.w.assign(1);
+          added.addAssign(uint(1));
+        });
+        If(added.greaterThanEqual(target), () => Break());
+      });
+    })().compute(1);
 
     const glowTexture = GpuSimulation.makeGlowTexture();
     const dotMaterial = new THREE.SpriteNodeMaterial();
@@ -265,6 +273,18 @@ export class GpuSimulation {
 
   setAgentSpeed(speed: number): void {
     this.speedUniform.value = speed;
+  }
+
+  setInfectionRadius(radius: number): void {
+    this.infectionRadiusUniform.value = radius;
+  }
+
+  setInfectionRate(rate: number): void {
+    this.infectionRateUniform.value = rate;
+  }
+
+  setInitialInfectedCount(count: number): void {
+    this.initialInfectedCount = count;
   }
 
   setDotBrightness(factor: number): void {
@@ -307,7 +327,7 @@ export class GpuSimulation {
       this.stateData[id * 4 + 2] = Math.random() * 2;
       this.stateData[id * 4 + 3] = 0;
     }
-    if (this.count > 0) this.stateData[Math.floor(Math.random() * this.count) * 4 + 3] = 1;
+    this.seedInitialInfections();
 
     const positionAttribute = this.positions.value as THREE.StorageInstancedBufferAttribute;
     const stateAttribute = this.states.value as THREE.StorageInstancedBufferAttribute;
@@ -377,6 +397,18 @@ export class GpuSimulation {
     this.scene.remove(this.dotSprite, this.glowSprite);
     (this.dotSprite.material as THREE.Material).dispose();
     (this.glowSprite.material as THREE.Material).dispose();
+  }
+
+  private seedInitialInfections(): void {
+    let seeded = 0;
+    const target = Math.min(this.count, this.initialInfectedCount);
+    while (seeded < target) {
+      const index = Math.floor(Math.random() * this.count);
+      const stateIndex = index * 4 + 3;
+      if (this.stateData[stateIndex] > 0.5) continue;
+      this.stateData[stateIndex] = 1;
+      seeded += 1;
+    }
   }
 
   private scheduleMaskRebuild(): void {

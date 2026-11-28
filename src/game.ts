@@ -84,7 +84,10 @@ export class Game {
     // hook UI inputs to actions
     this.uiInputs.on('input:agentCount', (count) => this.simulation.setAgentCount(count));
     this.uiInputs.on('input:agentSpeed', (speed) => this.simulation.setAgentSpeed(speed));
-    this.uiInputs.on('input:addInfectedDots', () => this.simulation.addRandomInfectedDots());
+    this.uiInputs.on('input:infectionRadius', (radius) => this.simulation.setInfectionRadius(radius));
+    this.uiInputs.on('input:infectionRate', (rate) => this.simulation.setInfectionRate(rate));
+    this.uiInputs.on('input:initialInfectedCount', (count) => this.simulation.setInitialInfectedCount(count));
+    this.uiInputs.on('input:addInfectedDots', (count) => this.simulation.addRandomInfectedDots(count));
     this.uiInputs.on('input:resetSimulation', () => this.resetSimulationAtViewCenter());
     this.uiInputs.on('input:mapStyle', (style) => this.setStyle(style));
 

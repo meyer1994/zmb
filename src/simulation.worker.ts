@@ -1,11 +1,11 @@
+import { DEFAULT_SIMULATION_SETTINGS, SIMULATION_SETTING_RANGES } from './simulation.settings.ts';
 import type { WalkabilityMask } from './tiles.types.ts';
 import { tileLocalPosition, type TileZoomRange, xyzFromWorldPosition } from './utils.ts';
 
 const DOT_SPEED_MIN = 0.6;
 const DOT_SPEED_MAX = 1.5;
 const WANDER_RADIUS = 220;
-const INFECTION_RADIUS = 0.25;
-const INFECTION_RATE = 0.6;
+const INFECTION_GRID_CELL_SIZE = DEFAULT_SIMULATION_SETTINGS.infectionRadius;
 const INFECTION_CHECK_INTERVAL = 0.25;
 const MAX_SIMULATION_STEP = 0.05;
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
@@ -30,14 +30,17 @@ class SimulationRuntime {
   private startedAt: number | null = null;
   private completedSteps = 0;
   private elapsedSimulationSeconds = 0;
-  private agentSpeed = 1;
+  private agentSpeed: number = DEFAULT_SIMULATION_SETTINGS.agentSpeed;
+  private infectionRadius: number = DEFAULT_SIMULATION_SETTINGS.infectionRadius;
+  private infectionRate: number = DEFAULT_SIMULATION_SETTINGS.infectionRate;
+  private initialInfectedCount: number = DEFAULT_SIMULATION_SETTINGS.initialInfectedCount;
   private infectionCheckTime = 0;
   private centerX = 0;
   private centerZ = 0;
   private infectedCount = 0;
   private readonly postFrame: (frame: DotFrame) => void;
 
-  constructor(count: number, postFrame: (frame: DotFrame) => void) {
+  constructor(count: number, postFrame: (frame: DotFrame) => void, initialInfectedCount: number = DEFAULT_SIMULATION_SETTINGS.initialInfectedCount) {
     this.postFrame = postFrame;
     this.count = count;
     this.positions = new Float32Array(count * 2);
@@ -46,10 +49,8 @@ class SimulationRuntime {
     this.turnTimers = new Float32Array(count);
     this.infected = new Uint8Array(count);
     this.pendingInfections = new Uint8Array(count);
-    if (count > 0) {
-      this.infected[Math.floor(Math.random() * count)] = 1;
-      this.infectedCount = 1;
-    }
+    this.setInitialInfectedCount(initialInfectedCount);
+    this.seedInitialInfections();
     this.setCenter(0, 0);
   }
 
@@ -60,6 +61,22 @@ class SimulationRuntime {
 
   setAgentSpeed(speed: number): void {
     this.agentSpeed = speed;
+  }
+
+  setInfectionRadius(radius: number): void {
+    this.infectionRadius = clamp(radius, SIMULATION_SETTING_RANGES.infectionRadius.min, SIMULATION_SETTING_RANGES.infectionRadius.max);
+  }
+
+  setInfectionRate(rate: number): void {
+    this.infectionRate = clamp(rate, SIMULATION_SETTING_RANGES.infectionRate.min, SIMULATION_SETTING_RANGES.infectionRate.max);
+  }
+
+  setInitialInfectedCount(count: number): void {
+    this.initialInfectedCount = clamp(
+      Math.floor(count),
+      SIMULATION_SETTING_RANGES.initialInfectedCount.min,
+      SIMULATION_SETTING_RANGES.initialInfectedCount.max,
+    );
   }
 
   addRandomInfectedDots(count = 10): number {
@@ -111,8 +128,7 @@ class SimulationRuntime {
     this.infected.fill(0);
     this.pendingInfections.fill(0);
     this.infectionBuckets.clear();
-    this.infectedCount = this.count > 0 ? 1 : 0;
-    if (this.count > 0) this.infected[Math.floor(Math.random() * this.count)] = 1;
+    this.seedInitialInfections();
     this.infectionCheckTime = 0;
     this.completedSteps = 0;
     this.elapsedSimulationSeconds = 0;
@@ -156,6 +172,17 @@ class SimulationRuntime {
       this.infectionCheckTime -= INFECTION_CHECK_INTERVAL;
     }
     this.emitDots();
+  }
+
+  private seedInitialInfections(): void {
+    this.infectedCount = 0;
+    const target = Math.min(this.count, this.initialInfectedCount);
+    while (this.infectedCount < target) {
+      const index = Math.floor(Math.random() * this.count);
+      if (this.infected[index]) continue;
+      this.infected[index] = 1;
+      this.infectedCount += 1;
+    }
   }
 
   private resetPositions(): void {
@@ -255,7 +282,7 @@ class SimulationRuntime {
   }
 
   private spreadInfection(dt: number): void {
-    const cellSize = INFECTION_RADIUS;
+    const cellSize = INFECTION_GRID_CELL_SIZE;
     const gridWidth = Math.ceil((WANDER_RADIUS * 2) / cellSize) + 2;
     const gridOffset = Math.ceil(WANDER_RADIUS / cellSize) + 1;
 
@@ -279,7 +306,8 @@ class SimulationRuntime {
     }
 
     this.pendingInfections.fill(0);
-    const radiusSquared = INFECTION_RADIUS * INFECTION_RADIUS;
+    const radiusSquared = this.infectionRadius * this.infectionRadius;
+    const searchRadius = Math.ceil(this.infectionRadius / cellSize);
     for (let i = 0; i < this.count; i += 1) {
       if (this.infected[i]) continue;
       const x = this.positions[i * 2] - this.centerX;
@@ -288,8 +316,8 @@ class SimulationRuntime {
       const cellZ = Math.floor(z / cellSize) + gridOffset;
       let closeInfected = 0;
 
-      for (let dz = -1; dz <= 1; dz += 1) {
-        for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -searchRadius; dz <= searchRadius; dz += 1) {
+        for (let dx = -searchRadius; dx <= searchRadius; dx += 1) {
           const bucket = this.infectionBuckets.get((cellZ + dz) * gridWidth + cellX + dx);
           if (!bucket) continue;
           for (const other of bucket) {
@@ -303,7 +331,7 @@ class SimulationRuntime {
       }
 
       if (closeInfected === 0) continue;
-      const chance = 1 - Math.exp(-INFECTION_RATE * closeInfected * dt);
+      const chance = 1 - Math.exp(-this.infectionRate * closeInfected * dt);
       if (Math.random() < chance) this.pendingInfections[i] = 1;
     }
 
@@ -327,10 +355,13 @@ class SimulationRuntime {
 }
 
 type WorkerCommand =
-  | { type: 'initialize'; count: number }
+  | { type: 'initialize'; count: number; initialInfectedCount: number }
   | { type: 'start' }
   | { type: 'stop' }
   | { type: 'set-agent-speed'; speed: number }
+  | { type: 'set-infection-radius'; radius: number }
+  | { type: 'set-infection-rate'; rate: number }
+  | { type: 'set-initial-infected-count'; count: number }
   | { type: 'set-center'; x: number; z: number }
   | { type: 'reset'; x: number; z: number }
   | { type: 'set-zoom-range'; range: TileZoomRange }
@@ -379,7 +410,7 @@ workerScope.addEventListener('message', (event) => {
   const command = event.data;
   switch (command.type) {
     case 'initialize':
-      runtime ??= new SimulationRuntime(command.count, sendFrame);
+      runtime ??= new SimulationRuntime(command.count, sendFrame, command.initialInfectedCount);
       workerScope.postMessage({ type: 'initialized' });
       break;
     case 'start':
@@ -394,6 +425,15 @@ workerScope.addEventListener('message', (event) => {
       break;
     case 'set-agent-speed':
       runtime?.setAgentSpeed(command.speed);
+      break;
+    case 'set-infection-radius':
+      runtime?.setInfectionRadius(command.radius);
+      break;
+    case 'set-infection-rate':
+      runtime?.setInfectionRate(command.rate);
+      break;
+    case 'set-initial-infected-count':
+      runtime?.setInitialInfectedCount(command.count);
       break;
     case 'set-center':
       runtime?.setCenter(command.x, command.z);

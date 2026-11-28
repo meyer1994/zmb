@@ -74,15 +74,17 @@ button, a { color: inherit; font: inherit; }
   display: flex;
   width: 220px;
   flex-direction: column;
-  gap: 3px;
+  gap: 8px;
   padding: 8px 10px;
 }
+.simulation-field { display: flex; flex-direction: column; gap: 3px; }
 .slider-control { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font: 8px var(--mono); letter-spacing: 0.08em; }
 .slider-control output { color: #38573b; font: 9px var(--mono); }
-.simulation-slider { width: 100%; height: 14px; margin: 0 0 3px; accent-color: #5e8557; cursor: pointer; }
-.infected-button { align-self: flex-start; }
+.simulation-slider { width: 100%; height: 14px; margin: 0; accent-color: #5e8557; cursor: pointer; }
+.infected-buttons { display: flex; gap: 2px; }
+.infected-button { min-width: 0; flex: 1; }
 .map-style-picker {
-  top: 238px;
+  top: 330px;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -91,7 +93,7 @@ button, a { color: inherit; font: inherit; }
 .simulation-reset {
   position: absolute;
   z-index: 2;
-  top: 286px;
+  top: 378px;
   left: 14px;
   padding: 8px 10px;
   border: 1px solid var(--border);
@@ -123,8 +125,8 @@ button, a { color: inherit; font: inherit; }
   .location-picker { top: 52px; left: 9px; }
   .location-chip { padding: 6px; font-size: 7px; }
   .simulation-controls { top: 98px; left: 9px; width: 210px; padding: 7px 9px; }
-  .map-style-picker { top: 226px; left: 9px; gap: 4px; padding: 4px; }
-  .simulation-reset { top: 274px; left: 9px; padding: 7px 8px; font-size: 8px; }
+  .map-style-picker { top: 318px; left: 9px; gap: 4px; padding: 4px; }
+  .simulation-reset { top: 366px; left: 9px; padding: 7px 8px; font-size: 8px; }
   .speed-label { padding: 0 3px; font-size: 7px; }
   .speed-option { min-width: 27px; padding: 5px 4px; font-size: 8px; }
   .map-style-picker .speed-option { min-width: 0; padding: 5px; font-size: 7px; }

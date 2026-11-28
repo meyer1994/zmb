@@ -2,23 +2,22 @@ import type { Scene } from 'three';
 import type { WebGPURenderer } from 'three/webgpu';
 import { TypedEmitter } from 'tiny-typed-emitter';
 
+import { DEFAULT_SIMULATION_SETTINGS, SIMULATION_SETTING_RANGES } from './simulation.settings.ts';
 import type { LoadedTile } from './tiles.types.ts';
 import type { TileZoomRange } from './utils.ts';
-
-export const DEFAULT_SIMULATION_SETTINGS = { agentCount: 10_000, agentSpeed: 1 } as const;
-const MIN_AGENT_COUNT = 1_000;
-const MAX_AGENT_COUNT = 50_000;
-const AGENT_COUNT_STEP = 1_000;
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 
 export interface DotFrame { positions: Float32Array; infected: Uint8Array; count: number }
 export interface SimulationEvents { 'update:dots': (frame: DotFrame) => void }
 
 type WorkerCommand =
-  | { type: 'initialize'; count: number }
+  | { type: 'initialize'; count: number; initialInfectedCount: number }
   | { type: 'start' }
   | { type: 'stop' }
   | { type: 'set-agent-speed'; speed: number }
+  | { type: 'set-infection-radius'; radius: number }
+  | { type: 'set-infection-rate'; rate: number }
+  | { type: 'set-initial-infected-count'; count: number }
   | { type: 'set-center'; x: number; z: number }
   | { type: 'reset'; x: number; z: number }
   | { type: 'set-zoom-range'; range: TileZoomRange }
@@ -37,6 +36,9 @@ type WorkerEvent =
 export class Simulation extends TypedEmitter<SimulationEvents> {
   private agentCount: number;
   private currentAgentSpeed: number = DEFAULT_SIMULATION_SETTINGS.agentSpeed;
+  private infectionRadius: number = DEFAULT_SIMULATION_SETTINGS.infectionRadius;
+  private infectionRate: number = DEFAULT_SIMULATION_SETTINGS.infectionRate;
+  private initialInfectedCount: number = DEFAULT_SIMULATION_SETTINGS.initialInfectedCount;
   private worker: Worker | null = null;
   private renderer: WebGPURenderer | null = null;
   private scene: Scene | null = null;
@@ -82,9 +84,31 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
   get elapsedSeconds(): number { return this.elapsedSimulationSeconds; }
 
   setAgentSpeed(speed: number): void {
-    this.currentAgentSpeed = clamp(speed, 0.25, 16);
+    this.currentAgentSpeed = clamp(speed, SIMULATION_SETTING_RANGES.agentSpeed.min, SIMULATION_SETTING_RANGES.agentSpeed.max);
     this.gpuSimulation?.setAgentSpeed(this.currentAgentSpeed);
     this.send({ type: 'set-agent-speed', speed: this.currentAgentSpeed });
+  }
+
+  setInfectionRadius(radius: number): void {
+    this.infectionRadius = clamp(radius, SIMULATION_SETTING_RANGES.infectionRadius.min, SIMULATION_SETTING_RANGES.infectionRadius.max);
+    this.gpuSimulation?.setInfectionRadius(this.infectionRadius);
+    this.send({ type: 'set-infection-radius', radius: this.infectionRadius });
+  }
+
+  setInfectionRate(rate: number): void {
+    this.infectionRate = clamp(rate, SIMULATION_SETTING_RANGES.infectionRate.min, SIMULATION_SETTING_RANGES.infectionRate.max);
+    this.gpuSimulation?.setInfectionRate(this.infectionRate);
+    this.send({ type: 'set-infection-rate', rate: this.infectionRate });
+  }
+
+  setInitialInfectedCount(count: number): void {
+    this.initialInfectedCount = clamp(
+      Math.round(count),
+      SIMULATION_SETTING_RANGES.initialInfectedCount.min,
+      SIMULATION_SETTING_RANGES.initialInfectedCount.max,
+    );
+    this.gpuSimulation?.setInitialInfectedCount(this.initialInfectedCount);
+    this.send({ type: 'set-initial-infected-count', count: this.initialInfectedCount });
   }
 
   setAgentCount(count: number): void {
@@ -184,8 +208,11 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     if (backend.isWebGPUBackend) {
       const { GpuSimulation } = await import('./gpu-simulation.ts');
       this.backendAgentCount = agentCount;
-      this.gpuSimulation = new GpuSimulation(renderer, scene, agentCount);
+      this.gpuSimulation = new GpuSimulation(renderer, scene, agentCount, this.initialInfectedCount);
       this.gpuSimulation.setAgentSpeed(this.currentAgentSpeed);
+      this.gpuSimulation.setInfectionRadius(this.infectionRadius);
+      this.gpuSimulation.setInfectionRate(this.infectionRate);
+      this.gpuSimulation.setInitialInfectedCount(this.initialInfectedCount);
       this.gpuSimulation.setTileZoomRange(this.tileZoomRange);
       this.gpuSimulation.setTileZoom(this.tileZoomLevel);
       this.gpuSimulation.setCenter(this.centerX, this.centerZ);
@@ -209,9 +236,12 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     await new Promise<void>((resolve, reject) => {
       this.resolveInitialization = resolve;
       this.rejectInitialization = reject;
-      this.send({ type: 'initialize', count: agentCount });
+      this.send({ type: 'initialize', count: agentCount, initialInfectedCount: this.initialInfectedCount });
     });
     this.send({ type: 'set-agent-speed', speed: this.currentAgentSpeed });
+    this.send({ type: 'set-infection-radius', radius: this.infectionRadius });
+    this.send({ type: 'set-infection-rate', rate: this.infectionRate });
+    this.send({ type: 'set-initial-infected-count', count: this.initialInfectedCount });
     this.send({ type: 'set-zoom-range', range: this.tileZoomRange });
     this.send({ type: 'set-zoom', zoom: this.tileZoomLevel });
     this.send({ type: 'set-center', x: this.centerX, z: this.centerZ });
@@ -243,8 +273,9 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
 
   private normalizeAgentCount(count: number): number {
     const value = Number.isFinite(count) ? count : DEFAULT_SIMULATION_SETTINGS.agentCount;
-    const bounded = clamp(Math.round(value), MIN_AGENT_COUNT, MAX_AGENT_COUNT);
-    return clamp(Math.round(bounded / AGENT_COUNT_STEP) * AGENT_COUNT_STEP, MIN_AGENT_COUNT, MAX_AGENT_COUNT);
+    const { min, max, step } = SIMULATION_SETTING_RANGES.agentCount;
+    const bounded = clamp(Math.round(value), min, max);
+    return clamp(Math.round(bounded / step) * step, min, max);
   }
 
   private send(command: WorkerCommand): void {

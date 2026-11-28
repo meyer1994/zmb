@@ -40,9 +40,9 @@ pnpm preview        # Preview the production build
   walkability-mask preprocessing.
 - `src/world.ts` — Three.js scene, floor textures, building meshes, hover
   highlighting, and instanced dot rendering.
-- `src/simulation.ts` — camera-independent dot state, simulation start/step
-  timing, 1×–16× speed control, and precomputed building/water walkability
-  masks; emits `update:dot` frames.
+- `src/simulation.ts` — camera-independent dot state, simulation timing, agent
+  and infection controls, and walkability masks; emits `update:dot` frames.
+- `src/simulation.settings.ts` — default simulation parameters and slider ranges.
 - `src/style.css` — app layout and styling.
 - `public/favicon.svg` — app favicon.
 
