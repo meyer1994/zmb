@@ -107,7 +107,7 @@ export class Game {
     });
     window.addEventListener('resize', () => this.world.resize(window.innerWidth, window.innerHeight));
 
-    const maxZoom = await this.tiles.initialize();
+    const [maxZoom] = await Promise.all([this.tiles.initialize(), this.simulation.initialize(), this.world.initialize()]);
     this.tileZoomRange = { minZoom: Math.min(13, maxZoom), maxZoom };
     this.simulation.setTileZoomRange(this.tileZoomRange);
     this.tilesReady = true;
@@ -126,7 +126,6 @@ export class Game {
       const dt = Math.min(this.timer.getDelta(), 0.05);
       this.kbInputs.update();
       this.camera.update(dt);
-      this.simulation.tick(dt);
       this.world.render();
     });
   }
@@ -135,6 +134,7 @@ export class Game {
     if (!this.running) return;
     this.running = false;
     this.world.renderer.setAnimationLoop(null);
+    this.simulation.stop();
     this.timer.disconnect();
     this.timer.reset();
   }

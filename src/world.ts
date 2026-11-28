@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WebGPURenderer } from 'three/webgpu';
 
 import type { DotFrame } from './simulation.ts';
 import type { BuildingGeometryData, DecodedTileData, LoadedTile } from './tiles.types.ts';
@@ -104,7 +105,7 @@ export const WORLD_STYLE = WORLD_STYLES.default;
 export class World {
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
-  readonly renderer: THREE.WebGLRenderer;
+  readonly renderer: WebGPURenderer;
   readonly canvas: HTMLCanvasElement;
 
   private readonly tileRoot = new THREE.Group();
@@ -139,7 +140,7 @@ export class World {
     this.scene.fog = new THREE.Fog(this.style.background, 275, 1320);
     this.hoverColor.set(this.style.hoveredBuilding);
     this.camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.1, 5000);
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new WebGPURenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -157,6 +158,10 @@ export class World {
     this.canvas.addEventListener('pointermove', this.updateBuildingHover);
     this.canvas.addEventListener('pointerleave', this.clearBuildingHover);
     this.canvas.addEventListener('pointerdown', this.clearBuildingHover);
+  }
+
+  async initialize(): Promise<void> {
+    await this.renderer.init();
   }
 
   updateView(distance: number): void {
@@ -413,7 +418,7 @@ export class World {
 
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
-    texture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    texture.anisotropy = Math.min(8, this.renderer.getMaxAnisotropy());
     return texture;
   }
 

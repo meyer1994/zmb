@@ -23,7 +23,7 @@ Useful checks: `pnpm typecheck`, `pnpm lint`, and `pnpm build` (`build` type-che
 
 - `src/game.ts` wires the app lifecycle, camera, tile stream, simulation, and render loop.
 - `src/camera.ts` manages the Three.js camera; `src/utils.ts` handles Mercator projection and XYZ tile coordinates.
-- `src/tiles.ts` downloads tiles and decodes them in `src/tiles.worker.ts`. The worker prepares building geometry, floor polygons, and packed walkability masks; Three.js resources are created in `src/world.ts`.
-- `src/simulation.ts` updates 10,000 random-walking dots, avoids blocked building/water cells, and spreads infection between nearby dots. Updates are emitted as batches (`update:dots`) to avoid the CPU cost of per-dot events.
+- `src/tiles.ts` downloads tiles and decodes them in `src/tiles.worker.ts`. The worker prepares building geometry, floor polygons, and packed walkability masks; `src/world.ts` renders them with Three.js `WebGPURenderer`, which falls back to WebGL2 when WebGPU is unavailable.
+- `src/simulation.ts` controls a dedicated `src/simulation.worker.ts`, which moves 10,000 random-walking dots, avoids blocked building/water cells, and spreads infection. The worker sends batched snapshots (`update:dots`) with backpressure so simulation work cannot queue up on the render thread.
 
 Tile detail is capped at the source maximum (up to z18) and coarsens to z13 when zoomed out. Tile data is from [OpenFreeMap](https://openfreemap.org/); underlying map data is from [OpenStreetMap](https://www.openstreetmap.org/copyright).
