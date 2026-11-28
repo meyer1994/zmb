@@ -18,7 +18,6 @@ import {
   Loop,
   max,
   min,
-  select,
   sin,
   sqrt,
   uint,
@@ -29,12 +28,12 @@ import {
 import * as THREE from 'three/webgpu';
 
 import { DEFAULT_SIMULATION_SETTINGS, SIMULATION_SETTING_RANGES } from './simulation.settings.ts';
+import type { GpuDotSource } from './simulation.ts';
 import type { LoadedTile, WalkabilityMask } from './tiles.types.ts';
 import { tileLocalPosition, tileSpan, type TileZoomRange, xyzFromWorldPosition } from './utils.ts';
 
 const WANDER_RADIUS = 220;
 const INFECTION_GRID_CELL_SIZE = DEFAULT_SIMULATION_SETTINGS.infectionRadius;
-const DOT_RADIUS = 0.05;
 const DOT_SPEED_MIN = 0.6;
 const DOT_SPEED_MAX = 1.5;
 const GRID_RESOLUTION = 512;
@@ -65,7 +64,6 @@ export class GpuSimulation {
   private readonly timeUniform = uniform(0);
   private readonly seedCountUniform = uniform(0);
   private readonly seedSaltUniform = uniform(1);
-  private readonly glowScaleUniform = uniform(new THREE.Vector2(1.2, 1.2));
   private readonly maskValues = new Uint32Array(GRID_SIZE);
   private readonly positionData: Float32Array;
   private readonly stateData: Float32Array;
@@ -75,20 +73,20 @@ export class GpuSimulation {
   private readonly populateGridCompute;
   private readonly updateAgentsCompute;
   private readonly infectSeedsCompute;
-  private readonly dotSprite: THREE.Sprite;
-  private readonly glowSprite: THREE.Sprite;
   private tileZoomRange = DEFAULT_ZOOM_RANGE;
   private tileZoomLevel = 14;
   private centerX = 0;
   private centerZ = 0;
   private manualInfectionCount = 0;
   private initialInfectedCount: number;
+  infectedCount = 0;
+  private infectedCountPending = false;
+  private lastInfectedCountRead = 0;
   private running = false;
   private maskTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly renderer: THREE.WebGPURenderer,
-    private readonly scene: THREE.Scene,
     readonly count: number,
     initialInfectedCount: number = DEFAULT_SIMULATION_SETTINGS.initialInfectedCount,
   ) {
@@ -109,6 +107,7 @@ export class GpuSimulation {
       initialStates[id * 4 + 3] = 0;
     }
     this.seedInitialInfections();
+    this.infectedCount = Math.min(count, initialInfectedCount);
 
     this.positions = instancedArray(initialPositions, 'vec3');
     this.states = instancedArray(initialStates, 'vec4');
@@ -235,32 +234,11 @@ export class GpuSimulation {
         If(added.greaterThanEqual(target), () => Break());
       });
     })().compute(1);
+  }
 
-    const glowTexture = GpuSimulation.makeGlowTexture();
-    const dotMaterial = new THREE.SpriteNodeMaterial();
-    dotMaterial.positionNode = this.positions.toAttribute();
-    dotMaterial.colorNode = select(this.states.element(instanceIndex).w.greaterThan(0.5), vec3(0, 1, 0), vec3(1));
-    dotMaterial.scaleNode = uniform(new THREE.Vector2(DOT_RADIUS * 2, DOT_RADIUS * 2));
-    dotMaterial.opacityNode = float(1);
-    dotMaterial.transparent = true;
-    this.dotSprite = new THREE.Sprite(dotMaterial);
-    this.dotSprite.count = count;
-    this.dotSprite.frustumCulled = false;
-
-    const glowMaterial = new THREE.SpriteNodeMaterial({ map: glowTexture });
-    glowMaterial.positionNode = this.positions.toAttribute();
-    glowMaterial.colorNode = select(this.states.element(instanceIndex).w.greaterThan(0.5), vec3(0, 1, 0), vec3(1));
-    glowMaterial.scaleNode = this.glowScaleUniform;
-    glowMaterial.transparent = true;
-    glowMaterial.depthWrite = false;
-    glowMaterial.blending = THREE.AdditiveBlending;
-    glowMaterial.toneMapped = false;
-    this.glowSprite = new THREE.Sprite(glowMaterial);
-    this.glowSprite.count = count;
-    this.glowSprite.frustumCulled = false;
-    this.glowSprite.renderOrder = 1;
-
-    this.scene.add(this.glowSprite, this.dotSprite);
+  /** Storage buffers for the renderer; the simulation does not create any meshes. */
+  get dotSource(): GpuDotSource {
+    return { positions: this.positions, states: this.states, count: this.count };
   }
 
   start(): void {
@@ -285,10 +263,6 @@ export class GpuSimulation {
 
   setInitialInfectedCount(count: number): void {
     this.initialInfectedCount = count;
-  }
-
-  setDotBrightness(factor: number): void {
-    this.glowScaleUniform.value.setScalar(1.2 + Math.max(0, Math.min(1, factor)) * 2.8);
   }
 
   addRandomInfectedDots(count: number): void {
@@ -328,6 +302,7 @@ export class GpuSimulation {
       this.stateData[id * 4 + 3] = 0;
     }
     this.seedInitialInfections();
+    this.infectedCount = Math.min(this.count, this.initialInfectedCount);
 
     const positionAttribute = this.positions.value as THREE.StorageInstancedBufferAttribute;
     const stateAttribute = this.states.value as THREE.StorageInstancedBufferAttribute;
@@ -390,13 +365,34 @@ export class GpuSimulation {
       this.computeAccumulator -= fixedStep;
       steps += 1;
     }
+    this.scheduleInfectedCountReadback();
+  }
+
+  private scheduleInfectedCountReadback(): void {
+    if (this.infectedCountPending) return;
+    const now = performance.now();
+    if (now - this.lastInfectedCountRead < 500) return;
+    this.lastInfectedCountRead = now;
+    this.infectedCountPending = true;
+    const attribute = this.states.value as THREE.StorageInstancedBufferAttribute;
+    this.renderer
+      .getArrayBufferAsync(attribute)
+      .then((buffer): void => {
+        const states = new Float32Array(buffer);
+        let count = 0;
+        for (let i = 3; i < states.length; i += 4) {
+          if (states[i] > 0.5) count += 1;
+        }
+        this.infectedCount = count;
+        this.infectedCountPending = false;
+      })
+      .catch((): void => {
+        this.infectedCountPending = false;
+      });
   }
 
   dispose(): void {
     if (this.maskTimer !== null) clearTimeout(this.maskTimer);
-    this.scene.remove(this.dotSprite, this.glowSprite);
-    (this.dotSprite.material as THREE.Material).dispose();
-    (this.glowSprite.material as THREE.Material).dispose();
   }
 
   private seedInitialInfections(): void {
@@ -447,22 +443,5 @@ export class GpuSimulation {
     const cellZ = Math.max(0, Math.min(resolution - 1, Math.floor(local.z * resolution)));
     const index = cellZ * resolution + cellX;
     return tile.mask.blocked[index >>> 3] & (1 << (index & 7)) ? 1 : 0;
-  }
-
-  private static makeGlowTexture(): THREE.CanvasTexture {
-    const canvas = document.createElement('canvas');
-    canvas.width = 64;
-    canvas.height = 64;
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('Could not create GPU dot glow texture');
-    const gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
-    gradient.addColorStop(0, 'rgba(255,255,255,0.7)');
-    gradient.addColorStop(0.35, 'rgba(255,255,255,0.3)');
-    gradient.addColorStop(1, 'rgba(255,255,255,0)');
-    context.fillStyle = gradient;
-    context.fillRect(0, 0, 64, 64);
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    return texture;
   }
 }

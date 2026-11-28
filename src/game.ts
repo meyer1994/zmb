@@ -2,7 +2,7 @@ import { Timer } from 'three';
 
 import { CameraController, type CameraOptions, DEFAULT_CAMERA_DISTANCE } from './camera.ts';
 import { KeyboardInputs, UIInputs } from './inputs.ts';
-import { Simulation } from './simulation.ts';
+import { Simulation, type SimulationCounts } from './simulation.ts';
 import { Tiles } from './tiles.ts';
 import {
   DEFAULT_TILE_ZOOM_RANGE,
@@ -117,6 +117,8 @@ export class Game {
 
     // hook simulation to the view
     this.simulation.on('update:dots', (frame) => this.world.updateDots(frame));
+    this.simulation.on('update:dot-source', (source) => this.world.setGpuDotSource(source));
+    this.simulation.on('update:counts', (counts) => this.updateSimulationCounts(counts));
     // update view on camera update
     this.camera.on('update', () => this.updateCameraView());
 
@@ -132,7 +134,7 @@ export class Game {
     window.addEventListener('resize', () => this.world.resize(window.innerWidth, window.innerHeight));
 
     const [maxZoom] = await Promise.all([this.tiles.initialize(), this.world.initialize()]);
-    await this.simulation.initialize(this.world.renderer, this.world.scene);
+    await this.simulation.initialize(this.world.renderer);
     this.tileZoomRange = { minZoom: Math.min(13, maxZoom), maxZoom };
     this.simulation.setTileZoomRange(this.tileZoomRange);
     this.tilesReady = true;
@@ -168,7 +170,6 @@ export class Game {
   private updateCameraView(): void {
     this.world.updateView(this.camera.distance);
     this.world.setDotBrightness(this.camera.zoomOutFactor);
-    this.simulation.setDotBrightness(this.camera.zoomOutFactor);
     const focus = this.camera.focus;
     const zoom = tileZoomFromDistance(this.camera.distance, this.world.camera.fov, this.tileZoomRange);
     const center = xyzFromLocalPosition(focus.x, focus.z, this.mapOrigin, zoom);
@@ -262,6 +263,13 @@ export class Game {
     const focus = this.camera.focus;
     const center = worldPositionFromLocal(focus.x, focus.z, this.mapOrigin);
     this.simulation.reset(center.x, center.z, focus.x, focus.z);
+  }
+
+  private updateSimulationCounts(counts: SimulationCounts): void {
+    const agents = document.querySelector<HTMLElement>('[data-agent-total]');
+    const infected = document.querySelector<HTMLElement>('[data-infected-count]');
+    if (agents) agents.textContent = counts.agents.toLocaleString('en-US');
+    if (infected) infected.textContent = counts.infected.toLocaleString('en-US');
   }
 
   private updateCoordinateReadout(coordinates: MapOrigin): void {

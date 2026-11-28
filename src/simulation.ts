@@ -1,5 +1,4 @@
-import type { Scene } from 'three';
-import type { WebGPURenderer } from 'three/webgpu';
+import type { StorageBufferNode, WebGPURenderer } from 'three/webgpu';
 import { TypedEmitter } from 'tiny-typed-emitter';
 
 import { DEFAULT_SIMULATION_SETTINGS, SIMULATION_SETTING_RANGES } from './simulation.settings.ts';
@@ -7,8 +6,21 @@ import type { LoadedTile } from './tiles.types.ts';
 import type { TileZoomRange } from './utils.ts';
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 
-export interface DotFrame { positions: Float32Array; infected: Uint8Array; count: number }
-export interface SimulationEvents { 'update:dots': (frame: DotFrame) => void }
+export interface DotFrame { positions: Float32Array; infected: Uint8Array; count: number; infectedCount: number }
+export interface SimulationCounts { agents: number; infected: number }
+
+/** GPU-resident agent buffers handed to the renderer; the simulation never draws them. */
+export interface GpuDotSource {
+  positions: StorageBufferNode<'vec3'>;
+  states: StorageBufferNode<'vec4'>;
+  count: number;
+}
+
+export interface SimulationEvents {
+  'update:dots': (frame: DotFrame) => void;
+  'update:counts': (counts: SimulationCounts) => void;
+  'update:dot-source': (source: GpuDotSource | null) => void;
+}
 
 type WorkerCommand =
   | { type: 'initialize'; count: number; initialInfectedCount: number }
@@ -41,7 +53,6 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
   private initialInfectedCount: number = DEFAULT_SIMULATION_SETTINGS.initialInfectedCount;
   private worker: Worker | null = null;
   private renderer: WebGPURenderer | null = null;
-  private scene: Scene | null = null;
   private backendReady = false;
   private backendAgentCount: number = DEFAULT_SIMULATION_SETTINGS.agentCount;
   private backendRebuild = Promise.resolve();
@@ -52,6 +63,7 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
   private startedAt: number | null = null;
   private completedSteps = 0;
   private elapsedSimulationSeconds = 0;
+  private lastCounts: SimulationCounts = { agents: -1, infected: -1 };
   private tileZoomRange: TileZoomRange = { minZoom: 13, maxZoom: 14 };
   private tileZoomLevel = 14;
   private centerX = 0;
@@ -67,11 +79,10 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     this.agentCount = this.normalizeAgentCount(count);
   }
 
-  async initialize(renderer: WebGPURenderer, scene: Scene): Promise<void> {
+  async initialize(renderer: WebGPURenderer): Promise<void> {
     if (this.initializationPromise) return this.initializationPromise;
     this.renderer = renderer;
-    this.scene = scene;
-    this.initializationPromise = this.initializeBackend(renderer, scene).then(async () => {
+    this.initializationPromise = this.initializeBackend(renderer).then(async () => {
       this.backendReady = true;
       if (this.backendAgentCount !== this.agentCount) await this.rebuildBackend();
     });
@@ -117,6 +128,7 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     this.agentCount = nextCount;
     this.completedSteps = 0;
     this.elapsedSimulationSeconds = 0;
+    this.reportCounts(Math.min(nextCount, this.initialInfectedCount));
     if (this.backendReady) {
       this.backendRebuild = this.backendRebuild.then(() => this.rebuildBackend()).catch((error: unknown) => {
         console.error('Could not apply agent count', error);
@@ -143,15 +155,12 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     this.send({ type: 'set-zoom', zoom: this.tileZoomLevel });
   }
 
-  setDotBrightness(factor: number): void {
-    this.gpuSimulation?.setDotBrightness(factor);
-  }
-
   start(): void {
     if (this.startedAt !== null) return;
     this.startedAt = performance.now();
     this.gpuSimulation?.start();
     this.send({ type: 'start' });
+    this.reportCounts(this.gpuSimulation?.infectedCount ?? Math.min(this.agentCount, this.initialInfectedCount));
   }
 
   stop(): void {
@@ -163,6 +172,7 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
   compute(dt: number): void {
     if (!this.gpuSimulation || this.startedAt === null) return;
     this.gpuSimulation.compute(dt);
+    this.reportCounts(this.gpuSimulation.infectedCount);
   }
 
   setCenter(x: number, z: number): void {
@@ -184,6 +194,7 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     if (this.startedAt !== null) this.startedAt = performance.now();
     this.gpuSimulation?.reset(x, z, localX, localZ);
     this.send({ type: 'reset', x, z });
+    this.reportCounts(Math.min(this.agentCount, this.initialInfectedCount));
   }
 
   setActiveTileKeys(keys: Iterable<string>): void {
@@ -202,13 +213,14 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     if (this.worker) this.postTile(tile);
   }
 
-  private async initializeBackend(renderer: WebGPURenderer, scene: Scene): Promise<void> {
+  private async initializeBackend(renderer: WebGPURenderer): Promise<void> {
     const agentCount = this.agentCount;
+    this.emit('update:dot-source', null);
     const backend = renderer.backend as typeof renderer.backend & { isWebGPUBackend?: boolean };
     if (backend.isWebGPUBackend) {
       const { GpuSimulation } = await import('./gpu-simulation.ts');
       this.backendAgentCount = agentCount;
-      this.gpuSimulation = new GpuSimulation(renderer, scene, agentCount, this.initialInfectedCount);
+      this.gpuSimulation = new GpuSimulation(renderer, agentCount, this.initialInfectedCount);
       this.gpuSimulation.setAgentSpeed(this.currentAgentSpeed);
       this.gpuSimulation.setInfectionRadius(this.infectionRadius);
       this.gpuSimulation.setInfectionRate(this.infectionRate);
@@ -225,6 +237,7 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
         this.gpuSimulation.addRandomInfectedDots(this.pendingInfections);
         this.pendingInfections = 0;
       }
+      this.emit('update:dot-source', this.gpuSimulation.dotSource);
       return;
     }
 
@@ -254,7 +267,7 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
   }
 
   private async rebuildBackend(): Promise<void> {
-    if (!this.renderer || !this.scene || !this.backendReady) return;
+    if (!this.renderer || !this.backendReady) return;
     const wasRunning = this.startedAt !== null;
     this.worker?.terminate();
     this.worker = null;
@@ -264,7 +277,7 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     this.rejectInitialization = null;
     this.completedSteps = 0;
     this.elapsedSimulationSeconds = 0;
-    await this.initializeBackend(this.renderer, this.scene);
+    await this.initializeBackend(this.renderer);
     if (wasRunning) {
       this.gpuSimulation?.start();
       this.send({ type: 'start' });
@@ -303,6 +316,7 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
     } else if (event.data.type === 'frame') {
       this.completedSteps = event.data.frame.stepCount;
       this.elapsedSimulationSeconds = event.data.frame.elapsedSeconds;
+      this.reportCounts(event.data.frame.infectedCount);
       try {
         this.emit('update:dots', event.data.frame);
       } finally {
@@ -314,6 +328,13 @@ export class Simulation extends TypedEmitter<SimulationEvents> {
       this.rejectInitialization = null;
     }
   };
+
+  private reportCounts(infected: number): void {
+    const counts = { agents: this.agentCount, infected };
+    if (counts.agents === this.lastCounts.agents && counts.infected === this.lastCounts.infected) return;
+    this.lastCounts = counts;
+    this.emit('update:counts', counts);
+  }
 
   private readonly handleWorkerError = (event: ErrorEvent, worker: Worker): void => {
     if (worker !== this.worker) return;

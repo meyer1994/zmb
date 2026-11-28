@@ -9,7 +9,7 @@ const INFECTION_GRID_CELL_SIZE = DEFAULT_SIMULATION_SETTINGS.infectionRadius;
 const INFECTION_CHECK_INTERVAL = 0.25;
 const MAX_SIMULATION_STEP = 0.05;
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
-interface DotFrame { positions: Float32Array; infected: Uint8Array; count: number; stepCount: number; elapsedSeconds: number }
+interface DotFrame { positions: Float32Array; infected: Uint8Array; count: number; infectedCount: number; stepCount: number; elapsedSeconds: number }
 interface SimulationTile { key: string; x: number; y: number; z: number; mask: WalkabilityMask }
 interface Point { x: number; z: number }
 interface WalkabilityTile { key: string; x: number; y: number; z: number; mask: WalkabilityMask }
@@ -348,6 +348,7 @@ class SimulationRuntime {
       positions: this.positions,
       infected: this.infected,
       count: this.count,
+      infectedCount: this.infectedCount,
       stepCount: this.completedSteps,
       elapsedSeconds: this.elapsedSimulationSeconds,
     });

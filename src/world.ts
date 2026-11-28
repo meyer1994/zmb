@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { WebGPURenderer } from 'three/webgpu';
+import { float, instanceIndex, select, uniform, vec3 } from 'three/tsl';
+import { SpriteNodeMaterial, WebGPURenderer } from 'three/webgpu';
 
-import type { DotFrame } from './simulation.ts';
+import type { DotFrame, GpuDotSource } from './simulation.ts';
 import type { BuildingGeometryData, DecodedTileData, LoadedTile } from './tiles.types.ts';
 import { type MapOrigin, type TileCoordinate, tilePosition, tileSpan, worldPositionFromLngLat } from './utils.ts';
 
@@ -31,7 +32,7 @@ export interface WorldStyle {
     tintHeight: number;
   };
   hoveredBuilding: string;
-  dots: { body: string; emissive: string; glow: string };
+  dots: { healthy: string; infected: string };
 }
 
 type ThemePalette = {
@@ -40,14 +41,22 @@ type ThemePalette = {
   floors: readonly [base: string, grass: string, parks: string, water: string, streets: string, paths: string, bridges: string];
   buildings: readonly [base: readonly [number, number, number], shade: readonly [number, number, number], tintHeight: number];
   hoveredBuilding: string;
-  dots: readonly [body: string, emissive: string, glow: string];
+  dots: readonly [healthy: string, infected: string];
 };
+
+function isLightBackground(color: string): boolean {
+  const hex = color.replace('#', '');
+  const red = Number.parseInt(hex.slice(0, 2), 16) / 255;
+  const green = Number.parseInt(hex.slice(2, 4), 16) / 255;
+  const blue = Number.parseInt(hex.slice(4, 6), 16) / 255;
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.6;
+}
 
 function makeTheme(palette: ThemePalette): WorldStyle {
   const [sky, ground, sunlight] = palette.light;
   const [baseColor, grass, parks, water, streets, paths, bridges] = palette.floors;
   const [buildingColor, heightShade, tintHeight] = palette.buildings;
-  const [body, emissive, glow] = palette.dots;
+  const [healthy, infected] = palette.dots;
   return {
     background: palette.background,
     hemisphereSky: sky,
@@ -56,150 +65,194 @@ function makeTheme(palette: ThemePalette): WorldStyle {
     floors: { baseColor, layerColors: { grass, parks, water, streets, paths, bridges } },
     buildings: { baseColor: buildingColor, heightShade, tintHeight },
     hoveredBuilding: palette.hoveredBuilding,
-    dots: { body, emissive, glow },
+    dots: { healthy, infected },
   };
 }
 
 export const WORLD_STYLES = {
-  default: {
-    background: '#dce3d5',
-    hemisphereSky: '#fff8e8',
-    hemisphereGround: '#718064',
-    sunlight: '#fff3dc',
-    floors: {
-      baseColor: '#aeb99a',
-      layerColors: {
-        grass: '#668c52',
-        parks: '#87a968',
-        water: '#5791ad',
-        streets: '#777b78',
-        paths: '#c5b58f',
-        bridges: '#66696b',
-      },
-    },
-    buildings: { baseColor: [0.83, 0.76, 0.66], heightShade: [0.18, 0.15, 0.12], tintHeight: 15 },
-    hoveredBuilding: '#ffd54f',
-    dots: { body: '#ffad8f', emissive: '#ff5938', glow: '#ff694e' },
-  },
-  midnight: {
-    background: '#17212b',
-    hemisphereSky: '#9cb2c3',
-    hemisphereGround: '#29353b',
-    sunlight: '#c6d5e3',
-    floors: {
-      baseColor: '#354047',
-      layerColors: {
-        grass: '#48614f',
-        parks: '#587653',
-        water: '#315d78',
-        streets: '#596168',
-        paths: '#80765f',
-        bridges: '#72777a',
-      },
-    },
-    buildings: { baseColor: [0.58, 0.64, 0.68], heightShade: [0.20, 0.23, 0.25], tintHeight: 20 },
-    hoveredBuilding: '#ffd166',
-    dots: { body: '#ffbc8a', emissive: '#ff714f', glow: '#ff825f' },
-  },
-  parchment: {
-    background: '#e9dfc8',
-    hemisphereSky: '#fff3d7',
-    hemisphereGround: '#8b8069',
-    sunlight: '#fff0d0',
-    floors: {
-      baseColor: '#d4c6a5',
-      layerColors: {
-        grass: '#9ca477',
-        parks: '#b3ad78',
-        water: '#83a6a3',
-        streets: '#a59b88',
-        paths: '#c9ad7c',
-        bridges: '#918b7e',
-      },
-    },
-    buildings: { baseColor: [0.87, 0.79, 0.63], heightShade: [0.20, 0.17, 0.12], tintHeight: 18 },
-    hoveredBuilding: '#d65a35',
-    dots: { body: '#e87955', emissive: '#c84b31', glow: '#e46a4c' },
-  },
-  ocean: makeTheme({
-    background: '#10202d',
-    light: ['#b8e2ec', '#294453', '#b0dce5'],
-    floors: ['#344b56', '#416b68', '#548d7d', '#397f99', '#59656b', '#b2a88c', '#657178'],
-    buildings: [[0.57, 0.69, 0.72], [0.14, 0.20, 0.22], 19],
-    hoveredBuilding: '#f5d76e',
-    dots: ['#ffc88b', '#ff794e', '#ff9870'],
+  'google-maps': makeTheme({
+    background: '#e9e7e2',
+    light: ['#ffffff', '#b3b3b3', '#fffde7'],
+    floors: ['#e5e3df', '#c9e8b5', '#d7eec9', '#a9cbe8', '#ffffff', '#f3f1ec', '#dcdad5'],
+    buildings: [[0.88, 0.86, 0.82], [0.10, 0.09, 0.08], 12],
+    hoveredBuilding: '#4285f4',
+    dots: ['#0b57d0', '#ea4335'],
   }),
-  forest: makeTheme({
-    background: '#18241d',
-    light: ['#c0d2ae', '#354638', '#d6e2ba'],
-    floors: ['#344236', '#456246', '#618151', '#3d6970', '#555c53', '#9c9275', '#5c6259'],
-    buildings: [[0.57, 0.66, 0.51], [0.16, 0.20, 0.13], 18],
-    hoveredBuilding: '#d5ef77',
-    dots: ['#f2c879', '#f08a42', '#f7a45e'],
+  'leaflet': makeTheme({
+    background: '#f2efe9',
+    light: ['#ffffff', '#c0b8a8', '#fffdf5'],
+    floors: ['#f2efe9', '#b5d99c', '#cdebb0', '#aad3df', '#ffffff', '#e6dfd2', '#cfc7bb'],
+    buildings: [[0.78, 0.73, 0.66], [0.13, 0.11, 0.09], 15],
+    hoveredBuilding: '#f08a24',
+    dots: ['#1a5fff', '#d32f2f'],
   }),
-  sunset: makeTheme({
-    background: '#382632',
-    light: ['#ffd0aa', '#59404b', '#ffc18f'],
-    floors: ['#62464c', '#6d6849', '#8a7650', '#52717b', '#725b5a', '#c08b69', '#805f5b'],
-    buildings: [[0.75, 0.55, 0.45], [0.20, 0.12, 0.11], 17],
-    hoveredBuilding: '#ffe28a',
-    dots: ['#ffd096', '#ff674f', '#ff8b68'],
+  'mapbox': makeTheme({
+    background: '#101418',
+    light: ['#3a4a5a', '#111820', '#8fb0cc'],
+    floors: ['#151a1f', '#1a2a1e', '#223a28', '#1f3a52', '#2a333b', '#3c4a55', '#2c353d'],
+    buildings: [[0.22, 0.26, 0.31], [0.06, 0.08, 0.10], 20],
+    hoveredBuilding: '#45a2ff',
+    dots: ['#38e8ff', '#ff5a5f'],
   }),
-  rose: makeTheme({
-    background: '#30252f',
-    light: ['#e6c6d5', '#4f3a4b', '#e9bfd0'],
-    floors: ['#51404d', '#66504f', '#80605f', '#4a6472', '#64545e', '#a88a82', '#705d64'],
-    buildings: [[0.68, 0.52, 0.61], [0.18, 0.12, 0.17], 18],
-    hoveredBuilding: '#ffc2a1',
-    dots: ['#ffd1a8', '#fa6b78', '#ff8a91'],
+  'mapgl': makeTheme({
+    background: '#f6f6f4',
+    light: ['#ffffff', '#c8c8c8', '#ffffff'],
+    floors: ['#f6f6f4', '#eef1ec', '#e8ede6', '#d4e3ed', '#ffffff', '#f0f0ee', '#e0e0dc'],
+    buildings: [[0.86, 0.86, 0.85], [0.07, 0.07, 0.07], 13],
+    hoveredBuilding: '#7b61ff',
+    dots: ['#2f5bff', '#e02b4f'],
   }),
-  arctic: makeTheme({
-    background: '#e4eef2',
-    light: ['#ffffff', '#718896', '#f4fbff'],
-    floors: ['#c9d9df', '#9fb7ae', '#b5c9a5', '#78a9ba', '#a0adb2', '#d0c4a8', '#8b9ca3'],
-    buildings: [[0.68, 0.79, 0.83], [0.13, 0.17, 0.19], 22],
-    hoveredBuilding: '#dd865e',
-    dots: ['#f7b38a', '#ed654b', '#ff8b71'],
+  'default': makeTheme({
+    background: '#cfe4f2',
+    light: ['#eaf6ff', '#6f8f5a', '#fff6dc'],
+    floors: ['#b9c79a', '#3f9c3a', '#5fbf47', '#2f9fd6', '#8a8f8a', '#e0c98f', '#5f6a72'],
+    buildings: [[0.84, 0.77, 0.66], [0.16, 0.14, 0.11], 15],
+    hoveredBuilding: '#ffce3a',
+    dots: ['#0088ff', '#ff2a2a'],
   }),
-  desert: makeTheme({
-    background: '#e7d7b7',
-    light: ['#fff2d2', '#8f795c', '#ffedc5'],
-    floors: ['#d4bf99', '#9f9b67', '#b7a96a', '#78a3a0', '#a39780', '#d2ad76', '#958c78'],
-    buildings: [[0.79, 0.66, 0.48], [0.17, 0.12, 0.08], 19],
-    hoveredBuilding: '#547b68',
-    dots: ['#f4a274', '#dc5145', '#ed795d'],
+  'midnight': makeTheme({
+    background: '#070b18',
+    light: ['#4d6dff', '#0a1224', '#9fb8ff'],
+    floors: ['#101a30', '#1f6b4a', '#2c8f5a', '#0b6fa8', '#26364f', '#6b5a3a', '#3a4a66'],
+    buildings: [[0.40, 0.58, 0.86], [0.12, 0.18, 0.28], 22],
+    hoveredBuilding: '#ff2fd0',
+    dots: ['#ff2df0', '#00ff9d'],
   }),
-  cyberpunk: makeTheme({
-    background: '#180f2b',
-    light: ['#d8bcff', '#33234b', '#ffb6f0'],
-    floors: ['#302344', '#3e5b52', '#536b53', '#315d78', '#51435e', '#8a6681', '#51475d'],
-    buildings: [[0.51, 0.38, 0.67], [0.15, 0.10, 0.22], 23],
-    hoveredBuilding: '#f5ff4f',
-    dots: ['#fcffa2', '#fb3cff', '#00e5ff'],
+  'parchment': makeTheme({
+    background: '#f0e2c0',
+    light: ['#fff3d0', '#a8854a', '#ffdb8a'],
+    floors: ['#d8c39a', '#b2a552', '#cbbf5e', '#4fa3a8', '#9c8a6a', '#e0b866', '#8a7a62'],
+    buildings: [[0.86, 0.74, 0.52], [0.20, 0.16, 0.10], 17],
+    hoveredBuilding: '#c23a1e',
+    dots: ['#1f6bff', '#ff3d00'],
   }),
-  slate: makeTheme({
-    background: '#252b31',
-    light: ['#c8d0d5', '#414b52', '#d2d7d9'],
-    floors: ['#454d52', '#59665c', '#6a7760', '#456b78', '#5b6266', '#918d7d', '#686f72'],
-    buildings: [[0.63, 0.66, 0.67], [0.17, 0.18, 0.18], 20],
-    hoveredBuilding: '#e7c66a',
-    dots: ['#ffd09a', '#f27652', '#ff9a75'],
+  'ocean': makeTheme({
+    background: '#021427',
+    light: ['#38e0ff', '#064a5a', '#7ff6ff'],
+    floors: ['#073b4f', '#0b8f6b', '#19c98a', '#00a9d6', '#0e4a66', '#c9b26b', '#1a5f77'],
+    buildings: [[0.28, 0.60, 0.70], [0.10, 0.22, 0.30], 20],
+    hoveredBuilding: '#ffe14d',
+    dots: ['#9a2bff', '#b0ff00'],
   }),
-  copper: makeTheme({
-    background: '#2d201b',
-    light: ['#e7c5a2', '#4b3830', '#f0c396'],
-    floors: ['#514037', '#526346', '#6c7750', '#456b70', '#65564a', '#ad8661', '#6e5c4c'],
-    buildings: [[0.72, 0.48, 0.32], [0.19, 0.11, 0.07], 18],
-    hoveredBuilding: '#c9e07a',
-    dots: ['#ffd08a', '#f06c43', '#ff8b60'],
+  'forest': makeTheme({
+    background: '#0a1f10',
+    light: ['#7dff6a', '#124a22', '#c8ff8a'],
+    floors: ['#14351b', '#1f8f2e', '#3fcf4a', '#1f7a6a', '#2a4a24', '#a8a04a', '#2f5530'],
+    buildings: [[0.34, 0.62, 0.26], [0.10, 0.22, 0.08], 19],
+    hoveredBuilding: '#fff23d',
+    dots: ['#2a8bff', '#ff8a00'],
   }),
-  emerald: makeTheme({
-    background: '#102723',
-    light: ['#b8e6d2', '#234840', '#c2ead8'],
-    floors: ['#2e4b40', '#3b6851', '#5b8057', '#327976', '#4c6258', '#9f9b77', '#53665d'],
-    buildings: [[0.45, 0.68, 0.56], [0.11, 0.19, 0.14], 21],
-    hoveredBuilding: '#f5d567',
-    dots: ['#ffd18e', '#ff704b', '#ff9770'],
+  'sunset': makeTheme({
+    background: '#3a0f24',
+    light: ['#ffb37a', '#6b2438', '#ff8a4d'],
+    floors: ['#7a2e3c', '#a8622a', '#c9802e', '#3f6f9a', '#7a3a4a', '#ffb06b', '#8a4a52'],
+    buildings: [[0.92, 0.44, 0.26], [0.20, 0.08, 0.06], 16],
+    hoveredBuilding: '#fff36b',
+    dots: ['#7dff00', '#a02bff'],
+  }),
+  'rose': makeTheme({
+    background: '#2a0b22',
+    light: ['#ffb3e6', '#5a1f4a', '#ff9ad6'],
+    floors: ['#5f1f4d', '#a82a6b', '#d63a8a', '#3f6fae', '#6b2a5a', '#ff9ac9', '#7a3a68'],
+    buildings: [[0.92, 0.40, 0.66], [0.16, 0.06, 0.12], 17],
+    hoveredBuilding: '#5affd4',
+    dots: ['#ffe600', '#2a6bff'],
+  }),
+  'arctic': makeTheme({
+    background: '#dff4ff',
+    light: ['#ffffff', '#5f8fa8', '#e0ffff'],
+    floors: ['#cfe8f0', '#8fd8c0', '#b0e8a0', '#3fb6e0', '#9fb8c4', '#ffe9b0', '#7f9fb0'],
+    buildings: [[0.70, 0.88, 0.98], [0.10, 0.16, 0.20], 22],
+    hoveredBuilding: '#ff4d6b',
+    dots: ['#7a2bff', '#ff6a00'],
+  }),
+  'desert': makeTheme({
+    background: '#f2d69a',
+    light: ['#fff0b0', '#b06a2a', '#ffd27a'],
+    floors: ['#dbaa5a', '#a89a3a', '#c8b03a', '#2fb0a8', '#a88a5a', '#ffcf6b', '#8a7a5a'],
+    buildings: [[0.88, 0.64, 0.34], [0.18, 0.10, 0.05], 18],
+    hoveredBuilding: '#00b894',
+    dots: ['#0066ff', '#ff2d00'],
+  }),
+  'cyberpunk': makeTheme({
+    background: '#0a0018',
+    light: ['#c77dff', '#2a0a4a', '#ff6bf0'],
+    floors: ['#1a0a33', '#2a8a5a', '#3aa86a', '#0a6fae', '#3a1a5a', '#b06b8a', '#2a1a4a'],
+    buildings: [[0.62, 0.20, 0.92], [0.16, 0.04, 0.30], 24],
+    hoveredBuilding: '#39ff14',
+    dots: ['#ff2d2d', '#00e5ff'],
+  }),
+  'slate': makeTheme({
+    background: '#11161c',
+    light: ['#8fb8ff', '#2a3440', '#cfe0ff'],
+    floors: ['#2a343e', '#2f6b52', '#3f8a5a', '#2f6fa8', '#3a4856', '#8a8270', '#4a5a68'],
+    buildings: [[0.52, 0.60, 0.70], [0.14, 0.16, 0.20], 21],
+    hoveredBuilding: '#ffb020',
+    dots: ['#ff2df0', '#00ff9d'],
+  }),
+  'copper': makeTheme({
+    background: '#1f0d0a',
+    light: ['#ff9a5a', '#4a1f14', '#ffb06b'],
+    floors: ['#4a2418', '#4a6b2a', '#6a8a3a', '#2a7a8a', '#5a3222', '#ffb060', '#6a3a2a'],
+    buildings: [[0.95, 0.50, 0.20], [0.22, 0.08, 0.03], 18],
+    hoveredBuilding: '#3dffd4',
+    dots: ['#7dff00', '#a02bff'],
+  }),
+  'emerald': makeTheme({
+    background: '#031a12',
+    light: ['#4dffb0', '#0a3a2a', '#a0ffd0'],
+    floors: ['#0a3326', '#0f8a5a', '#1fc07a', '#1f8fa8', '#124a3a', '#d4b84a', '#1a5a48'],
+    buildings: [[0.18, 0.78, 0.52], [0.08, 0.26, 0.16], 21],
+    hoveredBuilding: '#ffd23d',
+    dots: ['#2a8bff', '#ffe600'],
+  }),
+  'vaporwave': makeTheme({
+    background: '#1a0a2a',
+    light: ['#ff9ad6', '#3a1a5a', '#b0e0ff'],
+    floors: ['#3a1a5a', '#6a2a8a', '#8a3aa8', '#2a8ad6', '#4a2a6a', '#ffb0e0', '#4a2a5a'],
+    buildings: [[0.80, 0.42, 0.88], [0.14, 0.06, 0.18], 22],
+    hoveredBuilding: '#7dffea',
+    dots: ['#ff5a00', '#00e5ff'],
+  }),
+  'toxic': makeTheme({
+    background: '#050a04',
+    light: ['#a8ff2a', '#0a1f06', '#d4ff6a'],
+    floors: ['#0f1f0a', '#2a7a10', '#4aa81a', '#1a6a4a', '#22331a', '#8a8a3a', '#2a3a20'],
+    buildings: [[0.40, 0.92, 0.08], [0.10, 0.28, 0.01], 20],
+    hoveredBuilding: '#ff2a5a',
+    dots: ['#00e5ff', '#ff2d2d'],
+  }),
+  'inferno': makeTheme({
+    background: '#1a0402',
+    light: ['#ff6a2a', '#3a0a04', '#ffb04a'],
+    floors: ['#2a0804', '#6a1a06', '#8a2a0a', '#6a2a1a', '#3a1208', '#ff8a3a', '#4a160a'],
+    buildings: [[0.95, 0.28, 0.06], [0.18, 0.05, 0.01], 18],
+    hoveredBuilding: '#ffe14d',
+    dots: ['#7dff00', '#a02bff'],
+  }),
+  'candy': makeTheme({
+    background: '#ffe6f2',
+    light: ['#ffffff', '#ff9ac9', '#fff0d0'],
+    floors: ['#ffd6e8', '#7ae09a', '#a8f0b0', '#6ad0ff', '#e0b0d0', '#ffd47a', '#d0a0c0'],
+    buildings: [[0.98, 0.70, 0.84], [0.10, 0.08, 0.10], 16],
+    hoveredBuilding: '#ff2a6a',
+    dots: ['#7a2bff', '#ff5a00'],
+  }),
+  'matrix': makeTheme({
+    background: '#000a00',
+    light: ['#00ff66', '#002a12', '#7aff9a'],
+    floors: ['#001a0a', '#005a1a', '#008a2a', '#00a07a', '#003a1a', '#00c04a', '#004a22'],
+    buildings: [[0.04, 0.88, 0.24], [0.01, 0.28, 0.09], 22],
+    hoveredBuilding: '#ffffff',
+    dots: ['#2a8bff', '#ffe600'],
+  }),
+  'ultraviolet': makeTheme({
+    background: '#0a0218',
+    light: ['#9a5aff', '#1a0a3a', '#c9a0ff'],
+    floors: ['#150830', '#3a1a6a', '#5a2a8a', '#2a3aae', '#1f0e42', '#7a5ab0', '#2a1650'],
+    buildings: [[0.55, 0.28, 0.96], [0.12, 0.05, 0.30], 24],
+    hoveredBuilding: '#39ff14',
+    dots: ['#ff2d2d', '#00e5ff'],
   }),
 } satisfies Record<string, WorldStyle>;
 
@@ -233,10 +286,14 @@ export class World {
   private readonly hoverColor = new THREE.Color();
   private readonly dotTint = new THREE.Color();
   private dotInfectionStates = new Uint8Array();
+  private dotColorsDirty = true;
   private readonly dotDummy = new THREE.Object3D();
   private readonly glowDummy = new THREE.Object3D();
   private dots: THREE.InstancedMesh | null = null;
   private glows: THREE.InstancedMesh | null = null;
+  private gpuDots: THREE.Sprite | null = null;
+  private gpuGlows: THREE.Sprite | null = null;
+  private readonly gpuGlowScale = uniform(new THREE.Vector2(1.2, 1.2));
   private dotFrame: DotFrame | null = null;
   private mapOrigin: MapOrigin = { lng: 0, lat: 0 };
   private hoveredBuilding: { tileKey: string; index: number; originalColors: Float32Array } | null = null;
@@ -294,6 +351,8 @@ export class World {
     this.hemisphereLight.groundColor.set(this.style.hemisphereGround);
     this.sunlight.color.set(this.style.sunlight);
     this.hoverColor.set(this.style.hoveredBuilding);
+    this.dotColorsDirty = true;
+    this.updateDotBlending();
 
     for (const tile of this.tileGroups.values()) {
       const group = this.makeTileGroup(tile.data, tile.z);
@@ -314,14 +373,58 @@ export class World {
     this.updateDotInstances(frame, this.mapOrigin);
   }
 
+  /** Renders GPU-resident agents straight from the simulation's storage buffers. */
+  setGpuDotSource(source: GpuDotSource | null): void {
+    if (this.gpuDots) {
+      this.scene.remove(this.gpuDots);
+      (this.gpuDots.material as THREE.Material).dispose();
+      this.gpuDots = null;
+    }
+    if (this.gpuGlows) {
+      this.scene.remove(this.gpuGlows);
+      const material = this.gpuGlows.material as SpriteNodeMaterial;
+      material.map?.dispose();
+      material.dispose();
+      this.gpuGlows = null;
+    }
+    if (!source) return;
+
+    const dotMaterial = new SpriteNodeMaterial();
+    dotMaterial.positionNode = source.positions.toAttribute();
+    dotMaterial.colorNode = select(source.states.element(instanceIndex).w.greaterThan(0.5), vec3(0, 1, 0), vec3(1));
+    dotMaterial.scaleNode = uniform(new THREE.Vector2(DOT_RADIUS * 2, DOT_RADIUS * 2));
+    dotMaterial.opacityNode = float(1);
+    dotMaterial.transparent = true;
+    this.gpuDots = new THREE.Sprite(dotMaterial);
+    this.gpuDots.count = source.count;
+    this.gpuDots.frustumCulled = false;
+
+    const glowMaterial = new SpriteNodeMaterial({ map: World.makeGlowTexture() });
+    glowMaterial.positionNode = source.positions.toAttribute();
+    glowMaterial.colorNode = select(source.states.element(instanceIndex).w.greaterThan(0.5), vec3(0, 1, 0), vec3(1));
+    glowMaterial.scaleNode = this.gpuGlowScale;
+    glowMaterial.transparent = true;
+    glowMaterial.depthWrite = false;
+    glowMaterial.blending = isLightBackground(this.style.background) ? THREE.NormalBlending : THREE.AdditiveBlending;
+    glowMaterial.toneMapped = false;
+    this.gpuGlows = new THREE.Sprite(glowMaterial);
+    this.gpuGlows.count = source.count;
+    this.gpuGlows.frustumCulled = false;
+    this.gpuGlows.renderOrder = 1;
+
+    this.applyGpuGlowScale();
+    this.scene.add(this.gpuGlows, this.gpuDots);
+  }
+
   setDotBrightness(zoomOutFactor: number): void {
     this.dotBrightness = Math.max(0, Math.min(1, zoomOutFactor));
     if (this.dots) {
-      (this.dots.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.75 + this.dotBrightness * 2.25;
+      (this.dots.material as THREE.MeshBasicMaterial).color.setScalar(0.7 + this.dotBrightness * 0.3);
     }
     if (this.glows) {
       (this.glows.material as THREE.MeshBasicMaterial).opacity = 0.8 + this.dotBrightness * 0.4;
     }
+    this.applyGpuGlowScale();
   }
 
   resize(width: number, height: number): void {
@@ -386,13 +489,11 @@ export class World {
       material.map?.dispose();
       material.dispose();
     }
-    const dotMaterial = new THREE.MeshStandardMaterial({
+    const dotMaterial = new THREE.MeshBasicMaterial({
       color: '#ffffff',
-      emissive: '#ffffff',
-      emissiveIntensity: 0.75 + this.dotBrightness * 2.25,
-      roughness: 0.8,
       toneMapped: false,
     });
+    dotMaterial.color.setScalar(0.7 + this.dotBrightness * 0.3);
     this.dots = new THREE.InstancedMesh(new THREE.SphereGeometry(DOT_RADIUS, 7, 5), dotMaterial, count);
     this.dotInfectionStates = new Uint8Array(count);
     this.dots.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -406,7 +507,7 @@ export class World {
       transparent: true,
       opacity: 0.8 + this.dotBrightness * 0.4,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      blending: isLightBackground(this.style.background) ? THREE.NormalBlending : THREE.AdditiveBlending,
       side: THREE.DoubleSide,
       toneMapped: false,
     });
@@ -415,16 +516,18 @@ export class World {
     this.glows.frustumCulled = false;
     this.glows.renderOrder = 1;
     this.scene.add(this.glows, this.dots);
+    this.dotColorsDirty = true;
   }
 
   private updateDotInstances(frame: DotFrame, origin: MapOrigin): void {
     if (!this.dots || !this.glows) return;
     const projectedOrigin = worldPositionFromLngLat(origin.lng, origin.lat);
     let infectionColorsChanged = false;
+    const { healthy, infected } = this.style.dots;
     for (let i = 0; i < frame.count; i += 1) {
-      if (this.dotInfectionStates[i] !== frame.infected[i]) {
+      if (this.dotColorsDirty || this.dotInfectionStates[i] !== frame.infected[i]) {
         this.dotInfectionStates[i] = frame.infected[i];
-        this.dotTint.set(frame.infected[i] ? '#00ff00' : '#ffffff');
+        this.dotTint.set(frame.infected[i] ? infected : healthy);
         this.dots.setColorAt(i, this.dotTint);
         this.glows.setColorAt(i, this.dotTint);
         infectionColorsChanged = true;
@@ -444,12 +547,31 @@ export class World {
       this.glowDummy.updateMatrix();
       this.glows.setMatrixAt(i, this.glowDummy.matrix);
     }
+    this.dotColorsDirty = false;
     this.dots.instanceMatrix.needsUpdate = true;
     this.glows.instanceMatrix.needsUpdate = true;
     if (infectionColorsChanged) {
       if (this.dots.instanceColor) this.dots.instanceColor.needsUpdate = true;
       if (this.glows.instanceColor) this.glows.instanceColor.needsUpdate = true;
     }
+  }
+
+  private updateDotBlending(): void {
+    const blending = isLightBackground(this.style.background) ? THREE.NormalBlending : THREE.AdditiveBlending;
+    if (this.glows) {
+      const material = this.glows.material as THREE.MeshBasicMaterial;
+      material.blending = blending;
+      material.needsUpdate = true;
+    }
+    if (this.gpuGlows) {
+      const material = this.gpuGlows.material as SpriteNodeMaterial;
+      material.blending = blending;
+      material.needsUpdate = true;
+    }
+  }
+
+  private applyGpuGlowScale(): void {
+    this.gpuGlowScale.value.setScalar(1.2 + this.dotBrightness * 2.8);
   }
 
   private static makeGlowTexture(): THREE.CanvasTexture {
@@ -460,9 +582,9 @@ export class World {
     const context = canvas.getContext('2d');
     if (!context) throw new Error('Could not create dot glow texture');
     const gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
-    gradient.addColorStop(0, 'rgba(255, 170, 130, 0.65)');
-    gradient.addColorStop(0.3, 'rgba(255, 110, 75, 0.28)');
-    gradient.addColorStop(1, 'rgba(255, 80, 50, 0)');
+    gradient.addColorStop(0, 'rgba(255, 255, 255, 0.65)');
+    gradient.addColorStop(0.3, 'rgba(255, 255, 255, 0.28)');
+    gradient.addColorStop(1, 'rgba(255, 255, 255, 0)');
     context.fillStyle = gradient;
     context.fillRect(0, 0, resolution, resolution);
     const texture = new THREE.CanvasTexture(canvas);

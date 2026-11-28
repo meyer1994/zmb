@@ -91,6 +91,11 @@ button, a { color: inherit; font: inherit; }
 .world-select:focus-visible { outline: 2px solid var(--control-accent); outline-offset: 1px; }
 
 .simulation-controls { display: flex; width: 100%; flex-direction: column; gap: 8px; }
+.simulation-stats { display: flex; justify-content: space-between; gap: 10px; padding: 6px 8px; border: 1px solid var(--control-border); border-radius: 3px; background: rgba(185, 227, 235, 0.07); }
+.simulation-stat { display: flex; align-items: baseline; gap: 5px; }
+.simulation-stat-label { color: var(--control-muted); font: 8px var(--mono); letter-spacing: 0.1em; }
+.simulation-stat-value { color: var(--control-accent); font: 11px var(--mono); letter-spacing: 0.02em; }
+.simulation-stat-infected .simulation-stat-value { color: #ff8a6a; }
 .simulation-field { display: flex; flex-direction: column; gap: 3px; }
 .slider-control { display: flex; align-items: center; justify-content: space-between; color: var(--control-muted); font: 8px var(--mono); letter-spacing: 0.08em; }
 .slider-control output { color: var(--control-accent); font: 9px var(--mono); }
@@ -170,7 +175,7 @@ button, a { color: inherit; font: inherit; }
   .city-select, .map-style-select { width: 100%; min-width: 0; }
   .control-panel-body { gap: 8px; }
   .simulation-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .simulation-controls > .control-section-title, .infected-control, .simulation-reset { grid-column: 1 / -1; }
+  .simulation-controls > .control-section-title, .simulation-stats, .infected-control, .simulation-reset { grid-column: 1 / -1; }
   .simulation-reset { padding: 7px 8px; font-size: 8px; }
   .map-style-label { padding: 0 3px; font-size: 7px; }
   .infected-option { padding: 5px 4px; font-size: 8px; }
