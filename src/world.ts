@@ -195,15 +195,6 @@ export class World {
       tile.buildingMesh = buildingMesh ?? null;
       this.tileRoot.add(group);
     }
-
-    if (this.dots) {
-      const material = this.dots.material as THREE.MeshStandardMaterial;
-      material.color.set(this.style.dots.body);
-      material.emissive.set(this.style.dots.emissive);
-    }
-    if (this.glows) {
-      (this.glows.material as THREE.MeshBasicMaterial).color.set(this.style.dots.glow);
-    }
   }
 
   updateDots(frame: DotFrame): void {
@@ -218,7 +209,7 @@ export class World {
       (this.dots.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.75 + this.dotBrightness * 2.25;
     }
     if (this.glows) {
-      (this.glows.material as THREE.MeshBasicMaterial).opacity = 0.8 + this.dotBrightness * 0.2;
+      (this.glows.material as THREE.MeshBasicMaterial).opacity = 0.8 + this.dotBrightness * 0.4;
     }
   }
 
@@ -274,8 +265,8 @@ export class World {
     if (this.dots) this.scene.remove(this.dots);
     if (this.glows) this.scene.remove(this.glows);
     const dotMaterial = new THREE.MeshStandardMaterial({
-      color: this.style.dots.body,
-      emissive: this.style.dots.emissive,
+      color: '#ffffff',
+      emissive: '#ffffff',
       emissiveIntensity: 0.75 + this.dotBrightness * 2.25,
       roughness: 0.8,
       toneMapped: false,
@@ -289,9 +280,9 @@ export class World {
     glowGeometry.rotateX(-Math.PI / 2);
     const glowMaterial = new THREE.MeshBasicMaterial({
       map: World.makeGlowTexture(),
-      color: this.style.dots.glow,
+      color: '#ffffff',
       transparent: true,
-      opacity: 0.8 + this.dotBrightness * 0.2,
+      opacity: 0.8 + this.dotBrightness * 0.4,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
@@ -311,7 +302,7 @@ export class World {
     for (let i = 0; i < frame.count; i += 1) {
       if (this.dotInfectionStates[i] !== frame.infected[i]) {
         this.dotInfectionStates[i] = frame.infected[i];
-        this.dotTint.set(frame.infected[i] ? '#e22d3f' : '#ffffff');
+        this.dotTint.set(frame.infected[i] ? '#00ff00' : '#ffffff');
         this.dots.setColorAt(i, this.dotTint);
         this.glows.setColorAt(i, this.dotTint);
         infectionColorsChanged = true;
