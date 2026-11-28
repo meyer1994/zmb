@@ -65,7 +65,10 @@ pnpm preview        # Preview the production build
   CSS selector, wires `input:*` events to `CameraController`, and uses
   `utils.xyzFromCamera()` on camera updates to call `Tiles.load(x, y, z)`.
   `tile:ready` updates `World` and the mask/tile caches in `Game`, which pushes
-  `Simulation.setGeometryMask()`. `Simulation` emits `model` (GPU storage
+  `Simulation.setGeometryMask()`. The simulation domain is the square bounding
+  box of the tiles currently in view (`Game.updateDomain()`), so it follows pan
+  and zoom instead of using a fixed radius; both backends rescale agent
+  positions into the new rectangle. `Simulation` emits `model` (GPU storage
   buffers), `dots` (CPU frames), and `counts`; wire them through `Game`. Do not
   add tile-view or tile-removal events.
 - WebGPU is optional: `WebGPURenderer` silently falls back to WebGL2, where TSL

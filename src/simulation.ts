@@ -9,7 +9,6 @@ import type { DotFrame, SimulationCounts } from './simulation.types.ts';
 import type { MaskData, WorkerCommand } from './simulation.worker.ts';
 
 export type { AgentModel } from './simulation.gpu.ts';
-export { SIMULATION_DOMAIN_RADIUS, SIMULATION_GRID_RESOLUTION } from './simulation.settings.ts';
 export type { DotFrame, SimulationCounts } from './simulation.types.ts';
 
 const clampValue = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));

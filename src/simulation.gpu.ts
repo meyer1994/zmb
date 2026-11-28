@@ -32,19 +32,15 @@ import { TypedEmitter } from 'tiny-typed-emitter';
 import type { GeometryMask } from './geometry-mask.ts';
 import {
   DEFAULT_SIMULATION_SETTINGS,
-  SIMULATION_DOMAIN_RADIUS,
+  SIMULATION_DEFAULT_DOMAIN_SPAN,
   SIMULATION_GRID_RESOLUTION,
   SIMULATION_SETTING_RANGES,
 } from './simulation.settings.ts';
 import type { SimulationCounts } from './simulation.types.ts';
 
 const GRID_SIZE = SIMULATION_GRID_RESOLUTION * SIMULATION_GRID_RESOLUTION;
-const GRID_CELL_SIZE = (SIMULATION_DOMAIN_RADIUS * 2) / SIMULATION_GRID_RESOLUTION;
-const INFECTION_GRID_CELL_SIZE = DEFAULT_SIMULATION_SETTINGS.infectionRadius;
-const INFECTION_GRID_RESOLUTION = Math.ceil((SIMULATION_DOMAIN_RADIUS * 2) / INFECTION_GRID_CELL_SIZE);
-const INFECTION_GRID_SIZE = INFECTION_GRID_RESOLUTION * INFECTION_GRID_RESOLUTION;
-const INFECTION_CELL_SIZE = (SIMULATION_DOMAIN_RADIUS * 2) / INFECTION_GRID_RESOLUTION;
-const INFECTION_GRID_SEARCH_CELLS = Math.ceil(SIMULATION_SETTING_RANGES.infectionRadius.max / INFECTION_CELL_SIZE);
+const MAX_INFECTION_RADIUS = SIMULATION_SETTING_RANGES.infectionRadius.max;
+const DEFAULT_DOMAIN_HALF_SPAN = SIMULATION_DEFAULT_DOMAIN_SPAN / 2;
 const DOT_SPEED_MIN = 0.6;
 const DOT_SPEED_MAX = 1.5;
 const MAX_SIMULATION_STEP = 0.05;
@@ -79,12 +75,18 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
   private populateGridCompute!: ComputeNode;
   private updateAgentsCompute!: ComputeNode;
   private infectSeedsCompute!: ComputeNode;
+  private rescaleCompute!: ComputeNode;
 
   private readonly stepUniform = uniform(1 / 30);
   private readonly speedUniform = uniform(DEFAULT_SIMULATION_SETTINGS.agentSpeed);
   private readonly infectionRadiusUniform = uniform(DEFAULT_SIMULATION_SETTINGS.infectionRadius);
   private readonly infectionRateUniform = uniform(DEFAULT_SIMULATION_SETTINGS.infectionRate);
   private readonly agentCenterUniform = uniform(new THREE.Vector2());
+  private readonly domainHalfSpanUniform = uniform(DEFAULT_DOMAIN_HALF_SPAN);
+  private readonly gridCellSizeUniform = uniform(SIMULATION_DEFAULT_DOMAIN_SPAN / SIMULATION_GRID_RESOLUTION);
+  private readonly infectionSearchUniform = uniform(1);
+  private readonly rescaleFromUniform = uniform(new THREE.Vector3());
+  private readonly rescaleFactorUniform = uniform(1);
   private readonly timeUniform = uniform(0);
   private readonly seedCountUniform = uniform(0);
   private readonly seedSaltUniform = uniform(1);
@@ -97,6 +99,7 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
   private agentCount: number;
   private computeAccumulator = 0;
   private manualInfectionCount = 0;
+  private domainHalfSpan = DEFAULT_DOMAIN_HALF_SPAN;
   private infectedCountPending = false;
   private lastInfectedCountRead = 0;
   private lastCounts: SimulationCounts = { agents: -1, infected: -1 };
@@ -126,16 +129,32 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
     this.build();
   }
 
+  /** Applies a mask covering the current view domain, rescaling agents into it. */
   setGeometryMask(mask: GeometryMask): void {
     if (mask.resolution !== SIMULATION_GRID_RESOLUTION) {
       console.warn(`Ignoring geometry mask with resolution ${mask.resolution}; expected ${SIMULATION_GRID_RESOLUTION}`);
       return;
     }
-    this.agentCenterUniform.value.set(mask.centerX, mask.centerZ);
     this.maskValues.set(mask.blocked);
     const attribute = this.walkabilityGrid.value as THREE.StorageInstancedBufferAttribute;
     (attribute.array as Uint32Array).set(this.maskValues);
     attribute.needsUpdate = true;
+
+    const previousCenter = this.agentCenterUniform.value.clone();
+    const previousHalfSpan = this.domainHalfSpan;
+    const halfSpan = mask.span / 2;
+    const cellSize = mask.span / mask.resolution;
+    this.domainHalfSpan = halfSpan;
+    this.domainHalfSpanUniform.value = halfSpan;
+    this.gridCellSizeUniform.value = cellSize;
+    this.infectionSearchUniform.value = Math.max(1, Math.ceil(MAX_INFECTION_RADIUS / cellSize));
+    this.agentCenterUniform.value.set(mask.centerX, mask.centerZ);
+
+    if (halfSpan !== previousHalfSpan || mask.centerX !== previousCenter.x || mask.centerZ !== previousCenter.y) {
+      this.rescaleFromUniform.value.set(previousCenter.x, 0, previousCenter.y);
+      this.rescaleFactorUniform.value = previousHalfSpan > 0 ? halfSpan / previousHalfSpan : 1;
+      this.renderer.compute(this.rescaleCompute);
+    }
   }
 
   setAgentSpeed(speed: number): void {
@@ -206,7 +225,7 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
   /** Releases the GPU compute nodes and their storage buffers. */
   dispose(): void {
     this.running = false;
-    for (const node of [this.clearGridCompute, this.populateGridCompute, this.updateAgentsCompute, this.infectSeedsCompute]) {
+    for (const node of [this.clearGridCompute, this.populateGridCompute, this.updateAgentsCompute, this.infectSeedsCompute, this.rescaleCompute]) {
       node.dispose();
     }
     for (const buffer of [this.positions, this.states, this.infectionGrid, this.walkabilityGrid]) {
@@ -253,19 +272,29 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
 
     this.positions = instancedArray(initialPositions, 'vec3');
     this.states = instancedArray(initialStates, 'vec4');
-    this.infectionGrid = instancedArray(new Uint32Array(INFECTION_GRID_SIZE), 'uint').toAtomic();
+    this.infectionGrid = instancedArray(new Uint32Array(GRID_SIZE), 'uint').toAtomic();
     this.walkabilityGrid = instancedArray(this.maskValues, 'uint').toReadOnly();
 
     this.clearGridCompute = Fn(() => {
       atomicStore(this.infectionGrid.element(instanceIndex), uint(0));
-    })().compute(INFECTION_GRID_SIZE);
+    })().compute(GRID_SIZE);
+
+    // Keeps the population covering the domain when the view rectangle changes.
+    this.rescaleCompute = Fn(() => {
+      const position = this.positions.element(instanceIndex);
+      position.assign(vec3(
+        position.x.sub(this.rescaleFromUniform.x).mul(this.rescaleFactorUniform).add(this.agentCenterUniform.x),
+        0,
+        position.z.sub(this.rescaleFromUniform.z).mul(this.rescaleFactorUniform).add(this.agentCenterUniform.y),
+      ));
+    })().compute(count);
 
     this.populateGridCompute = Fn(() => {
       const position = this.positions.element(instanceIndex);
       const state = this.states.element(instanceIndex);
-      const cellX = int(clamp(floor(position.x.sub(this.agentCenterUniform.x).add(SIMULATION_DOMAIN_RADIUS).div(INFECTION_CELL_SIZE)), 0, INFECTION_GRID_RESOLUTION - 1));
-      const cellZ = int(clamp(floor(position.z.sub(this.agentCenterUniform.y).add(SIMULATION_DOMAIN_RADIUS).div(INFECTION_CELL_SIZE)), 0, INFECTION_GRID_RESOLUTION - 1));
-      const cellIndex = uint(cellZ.mul(INFECTION_GRID_RESOLUTION).add(cellX));
+      const cellX = int(clamp(floor(position.x.sub(this.agentCenterUniform.x).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
+      const cellZ = int(clamp(floor(position.z.sub(this.agentCenterUniform.y).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
+      const cellIndex = uint(cellZ.mul(SIMULATION_GRID_RESOLUTION).add(cellX));
       If(state.w.greaterThan(0.5), () => {
         atomicMax(this.infectionGrid.element(cellIndex), uint(instanceIndex).add(uint(1)));
       });
@@ -278,19 +307,20 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
       const substeps = int(clamp(ceil(simulationDelta.div(MAX_SIMULATION_STEP)), 1, MAX_SUBSTEPS));
       const delta = simulationDelta.div(float(substeps));
       const nearbyInfected = uint(0).toVar();
-      const contactCellX = int(floor(position.x.sub(this.agentCenterUniform.x).add(SIMULATION_DOMAIN_RADIUS).div(INFECTION_CELL_SIZE)));
-      const contactCellZ = int(floor(position.z.sub(this.agentCenterUniform.y).add(SIMULATION_DOMAIN_RADIUS).div(INFECTION_CELL_SIZE)));
+      const contactCellX = int(floor(position.x.sub(this.agentCenterUniform.x).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)));
+      const contactCellZ = int(floor(position.z.sub(this.agentCenterUniform.y).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)));
 
-      Loop({ start: int(-INFECTION_GRID_SEARCH_CELLS), end: int(INFECTION_GRID_SEARCH_CELLS + 1), type: 'int', condition: '<' }, ({ i: dz }) => {
-        Loop({ start: int(-INFECTION_GRID_SEARCH_CELLS), end: int(INFECTION_GRID_SEARCH_CELLS + 1), type: 'int', condition: '<' }, ({ i: dx }) => {
+      const searchCells = int(this.infectionSearchUniform);
+      Loop({ start: searchCells.negate(), end: searchCells.add(1), type: 'int', condition: '<' }, ({ i: dz }) => {
+        Loop({ start: searchCells.negate(), end: searchCells.add(1), type: 'int', condition: '<' }, ({ i: dx }) => {
           const sampleX = contactCellX.add(dx);
           const sampleZ = contactCellZ.add(dz);
           const inGrid = sampleX.greaterThanEqual(0)
-            .and(sampleX.lessThan(INFECTION_GRID_RESOLUTION))
+            .and(sampleX.lessThan(SIMULATION_GRID_RESOLUTION))
             .and(sampleZ.greaterThanEqual(0))
-            .and(sampleZ.lessThan(INFECTION_GRID_RESOLUTION));
+            .and(sampleZ.lessThan(SIMULATION_GRID_RESOLUTION));
           If(inGrid, () => {
-            const sampleIndex = uint(sampleZ.mul(INFECTION_GRID_RESOLUTION).add(sampleX));
+            const sampleIndex = uint(sampleZ.mul(SIMULATION_GRID_RESOLUTION).add(sampleX));
             const infectedAgent = atomicLoad(this.infectionGrid.element(sampleIndex));
             If(infectedAgent.greaterThan(uint(0)), () => {
               const otherPosition = this.positions.element(infectedAgent.sub(uint(1)));
@@ -324,7 +354,7 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
           candidate.x.sub(this.agentCenterUniform.x),
           candidate.z.sub(this.agentCenterUniform.y),
         ).length();
-        If(distanceFromCenter.greaterThan(SIMULATION_DOMAIN_RADIUS), () => {
+        If(distanceFromCenter.greaterThan(this.domainHalfSpanUniform), () => {
           const inwardHeading = atan(
             position.z.sub(this.agentCenterUniform.y).negate(),
             position.x.sub(this.agentCenterUniform.x).negate(),
@@ -335,25 +365,25 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
           candidate.assign(position.add(vec3(cos(inwardHeading), 0, sin(inwardHeading)).mul(state.y).mul(this.speedUniform).mul(delta)));
         });
 
-        const candidateX = int(clamp(floor(candidate.x.sub(this.agentCenterUniform.x).add(SIMULATION_DOMAIN_RADIUS).div(GRID_CELL_SIZE)), 0, SIMULATION_GRID_RESOLUTION - 1));
-        const candidateZ = int(clamp(floor(candidate.z.sub(this.agentCenterUniform.y).add(SIMULATION_DOMAIN_RADIUS).div(GRID_CELL_SIZE)), 0, SIMULATION_GRID_RESOLUTION - 1));
+        const candidateX = int(clamp(floor(candidate.x.sub(this.agentCenterUniform.x).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
+        const candidateZ = int(clamp(floor(candidate.z.sub(this.agentCenterUniform.y).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
         const candidateIndex = uint(candidateZ.mul(SIMULATION_GRID_RESOLUTION).add(candidateX));
         const blocked = this.walkabilityGrid.element(candidateIndex).greaterThan(uint(0));
         If(blocked, () => {
-          const currentX = int(clamp(floor(position.x.sub(this.agentCenterUniform.x).add(SIMULATION_DOMAIN_RADIUS).div(GRID_CELL_SIZE)), 0, SIMULATION_GRID_RESOLUTION - 1));
-          const currentZ = int(clamp(floor(position.z.sub(this.agentCenterUniform.y).add(SIMULATION_DOMAIN_RADIUS).div(GRID_CELL_SIZE)), 0, SIMULATION_GRID_RESOLUTION - 1));
+          const currentX = int(clamp(floor(position.x.sub(this.agentCenterUniform.x).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
+          const currentZ = int(clamp(floor(position.z.sub(this.agentCenterUniform.y).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
           const currentIndex = uint(currentZ.mul(SIMULATION_GRID_RESOLUTION).add(currentX));
           const currentBlocked = this.walkabilityGrid.element(currentIndex).greaterThan(uint(0));
           If(currentBlocked, () => {
             const angle = hash(float(instanceIndex).add(this.timeUniform).add(101)).mul(Math.PI * 2);
-            const radius = sqrt(hash(float(instanceIndex).add(this.timeUniform).add(211))).mul(SIMULATION_DOMAIN_RADIUS);
+            const radius = sqrt(hash(float(instanceIndex).add(this.timeUniform).add(211))).mul(this.domainHalfSpanUniform);
             const spawn = vec3(
               cos(angle).mul(radius).add(this.agentCenterUniform.x),
               0,
               sin(angle).mul(radius).add(this.agentCenterUniform.y),
             );
-            const spawnX = int(clamp(floor(spawn.x.sub(this.agentCenterUniform.x).add(SIMULATION_DOMAIN_RADIUS).div(GRID_CELL_SIZE)), 0, SIMULATION_GRID_RESOLUTION - 1));
-            const spawnZ = int(clamp(floor(spawn.z.sub(this.agentCenterUniform.y).add(SIMULATION_DOMAIN_RADIUS).div(GRID_CELL_SIZE)), 0, SIMULATION_GRID_RESOLUTION - 1));
+            const spawnX = int(clamp(floor(spawn.x.sub(this.agentCenterUniform.x).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
+            const spawnZ = int(clamp(floor(spawn.z.sub(this.agentCenterUniform.y).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
             const spawnIndex = uint(spawnZ.mul(SIMULATION_GRID_RESOLUTION).add(spawnX));
             If(this.walkabilityGrid.element(spawnIndex).equal(uint(0)), () => position.assign(spawn));
           });
@@ -390,7 +420,7 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
 
   private spawnAgent(id: number, centerX: number, centerZ: number): void {
     const angle = Math.random() * Math.PI * 2;
-    const radius = Math.sqrt(Math.random()) * SIMULATION_DOMAIN_RADIUS;
+    const radius = Math.sqrt(Math.random()) * this.domainHalfSpan;
     this.positionData[id * 3] = centerX + Math.cos(angle) * radius;
     this.positionData[id * 3 + 1] = 0;
     this.positionData[id * 3 + 2] = centerZ + Math.sin(angle) * radius;

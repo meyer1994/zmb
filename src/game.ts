@@ -3,7 +3,7 @@ import { Timer } from 'three';
 import { CameraController, type CameraOptions, DEFAULT_CAMERA_DISTANCE } from './camera.ts';
 import { buildGeometryMask } from './geometry-mask.ts';
 import { KeyboardInputs, UIInputs } from './inputs.ts';
-import { SIMULATION_DOMAIN_RADIUS, SIMULATION_GRID_RESOLUTION } from './simulation.settings.ts';
+import { SIMULATION_DEFAULT_DOMAIN_SPAN, SIMULATION_GRID_RESOLUTION } from './simulation.settings.ts';
 import { Simulation, type SimulationCounts } from './simulation.ts';
 import { type LoadedTile, Tiles } from './tiles.ts';
 import {
@@ -11,6 +11,8 @@ import {
   lngLatFromLocalPosition,
   type MapOrigin,
   type TileCoordinate,
+  tilePosition,
+  tileSpan,
   tileZoomFromDistance,
   type TileZoomRange,
   worldPositionFromLngLat,
@@ -67,6 +69,7 @@ export class Game {
   private readonly tileData = new Map<string, LoadedTile>();
   private domainCenterX = 0;
   private domainCenterZ = 0;
+  private domainSpan = SIMULATION_DEFAULT_DOMAIN_SPAN;
   private currentZoom = 14;
   private maskTimer: ReturnType<typeof setTimeout> | null = null;
   private tilesReady = false;
@@ -114,7 +117,7 @@ export class Game {
     this.uiInputs.on('input:infectionRate', (rate) => this.simulation.setInfectionRate(rate));
     this.uiInputs.on('input:initialInfectedCount', (count) => this.simulation.setInitialInfectedCount(count));
     this.uiInputs.on('input:addInfectedDots', (count) => this.simulation.addRandomInfectedDots(count));
-    this.uiInputs.on('input:resetSimulation', () => this.resetSimulationAtViewCenter());
+    this.uiInputs.on('input:resetSimulation', () => this.resetSimulation());
     this.uiInputs.on('input:mapStyle', (style) => this.setStyle(style));
     this.uiInputs.on('input:city', (key) => {
       if (Object.hasOwn(cities, key)) this.setCity(key as CityKey);
@@ -185,6 +188,7 @@ export class Game {
     }
     const center = xyzFromLocalPosition(focus.x, focus.z, this.mapOrigin, zoom);
     const tiles = this.tilesAround(center);
+    if (this.updateDomain(tiles)) this.scheduleMaskRebuild();
     this.syncActiveTiles(new Set(tiles.map((tile) => this.tileKey(tile))));
     if (this.tilesReady) {
       for (const tile of tiles) {
@@ -195,6 +199,31 @@ export class Game {
       }
     }
     this.updateCoordinateReadout(lngLatFromLocalPosition(focus.x, focus.z, this.mapOrigin));
+  }
+
+  /** Simulation domain = square bounding box of the tiles currently in view. */
+  private updateDomain(tiles: readonly TileCoordinate[]): boolean {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const tile of tiles) {
+      const origin = tilePosition(tile, this.mapOrigin);
+      const span = tileSpan(tile.z);
+      minX = Math.min(minX, origin.x);
+      maxX = Math.max(maxX, origin.x + span);
+      minZ = Math.min(minZ, origin.z);
+      maxZ = Math.max(maxZ, origin.z + span);
+    }
+    if (!Number.isFinite(minX)) return false;
+    const centerX = (minX + maxX) / 2;
+    const centerZ = (minZ + maxZ) / 2;
+    const span = Math.max(maxX - minX, maxZ - minZ);
+    if (centerX === this.domainCenterX && centerZ === this.domainCenterZ && span === this.domainSpan) return false;
+    this.domainCenterX = centerX;
+    this.domainCenterZ = centerZ;
+    this.domainSpan = span;
+    return true;
   }
 
   private syncActiveTiles(keys: ReadonlySet<string>): void {
@@ -261,9 +290,10 @@ export class Game {
     this.world.setMapOrigin(origin);
     this.domainCenterX = 0;
     this.domainCenterZ = 0;
-    this.simulation.reset(0, 0);
-    this.scheduleMaskRebuild();
+    this.domainSpan = SIMULATION_DEFAULT_DOMAIN_SPAN;
     this.camera.focusAt(0, 0, DEFAULT_CAMERA_DISTANCE);
+    this.simulation.reset(this.domainCenterX, this.domainCenterZ);
+    this.scheduleMaskRebuild();
 
     const citySelect = document.querySelector<HTMLSelectElement>('[data-city-select]');
     if (citySelect) citySelect.value = cityKey ?? 'custom';
@@ -274,11 +304,9 @@ export class Game {
     this.updateCoordinateReadout(origin);
   }
 
-  private resetSimulationAtViewCenter(): void {
-    const focus = this.camera.focus;
-    this.domainCenterX = focus.x;
-    this.domainCenterZ = focus.z;
-    this.simulation.reset(focus.x, focus.z);
+  /** Respawns every agent inside the current view domain. */
+  private resetSimulation(): void {
+    this.simulation.reset(this.domainCenterX, this.domainCenterZ);
     this.scheduleMaskRebuild();
   }
 
@@ -297,7 +325,7 @@ export class Game {
       tiles: [...this.tileData.values()].filter((tile) => this.activeTileKeys.has(tile.key)),
       centerX: this.domainCenterX,
       centerZ: this.domainCenterZ,
-      span: SIMULATION_DOMAIN_RADIUS * 2,
+      span: this.domainSpan,
       resolution: SIMULATION_GRID_RESOLUTION,
       worldOffsetX: projectedOrigin.x,
       worldOffsetZ: projectedOrigin.z,

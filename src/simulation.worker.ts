@@ -85,12 +85,26 @@ class SimulationRuntime {
   }
 
   setMask(mask: MaskData): void {
+    const previousCenterX = this.centerX;
+    const previousCenterZ = this.centerZ;
+    const previousRadius = this.radius;
     this.mask = mask;
     this.maskCellSize = mask.span / mask.resolution;
     this.maskOriginX = mask.centerX - mask.span / 2;
     this.maskOriginZ = mask.centerZ - mask.span / 2;
     this.radius = mask.span / 2;
+    this.centerX = mask.centerX;
+    this.centerZ = mask.centerZ;
+
+    // Keep the population covering the new view rectangle.
+    const scale = previousRadius > 0 ? this.radius / previousRadius : 1;
+    for (let i = 0; i < this.count; i += 1) {
+      const p = i * 2;
+      this.positions[p] = this.centerX + (this.positions[p] - previousCenterX) * scale;
+      this.positions[p + 1] = this.centerZ + (this.positions[p + 1] - previousCenterZ) * scale;
+    }
     this.relocateInvalidDots();
+    this.emitDots();
   }
 
   addRandomInfectedDots(count = 10): void {
