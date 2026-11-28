@@ -107,7 +107,8 @@ export class Game {
     });
     window.addEventListener('resize', () => this.world.resize(window.innerWidth, window.innerHeight));
 
-    const [maxZoom] = await Promise.all([this.tiles.initialize(), this.simulation.initialize(), this.world.initialize()]);
+    const [maxZoom] = await Promise.all([this.tiles.initialize(), this.world.initialize()]);
+    await this.simulation.initialize(this.world.renderer, this.world.scene);
     this.tileZoomRange = { minZoom: Math.min(13, maxZoom), maxZoom };
     this.simulation.setTileZoomRange(this.tileZoomRange);
     this.tilesReady = true;
@@ -126,6 +127,7 @@ export class Game {
       const dt = Math.min(this.timer.getDelta(), 0.05);
       this.kbInputs.update();
       this.camera.update(dt);
+      this.simulation.compute(dt);
       this.world.render();
     });
   }
@@ -142,6 +144,7 @@ export class Game {
   private updateCameraView(): void {
     this.world.updateView(this.camera.distance);
     this.world.setDotBrightness(this.camera.zoomOutFactor);
+    this.simulation.setDotBrightness(this.camera.zoomOutFactor);
     const focus = this.camera.focus;
     const zoom = tileZoomFromDistance(this.camera.distance, this.world.camera.fov, this.tileZoomRange);
     const center = xyzFromLocalPosition(focus.x, focus.z, this.mapOrigin, zoom);
