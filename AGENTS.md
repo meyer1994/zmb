@@ -67,10 +67,13 @@ pnpm preview        # Preview the production build
   `tile:ready` updates `World` and the mask/tile caches in `Game`, which pushes
   `Simulation.setGeometryMask()`. The simulation domain is the square bounding
   box of the tiles currently in view (`Game.updateDomain()`), so it follows pan
-  and zoom instead of using a fixed radius; both backends rescale agent
-  positions into the new rectangle. `Simulation` emits `model` (GPU storage
-  buffers), `dots` (CPU frames), and `counts`; wire them through `Game`. Do not
-  add tile-view or tile-removal events.
+  and zoom instead of using a fixed radius. Mask changes must never teleport the
+  population: agent positions stay put (only a new `reset` or agent-count
+  rebuild respawns them), and the backends only nudge agents that a new mask
+  left inside a building, or pull agents that fell outside the domain back to
+  its edge. `Simulation` emits `model` (GPU storage buffers), `dots` (CPU
+  frames), and `counts`; wire them through `Game`. Do not add tile-view or
+  tile-removal events.
 - WebGPU is optional: `WebGPURenderer` silently falls back to WebGL2, where TSL
   compute cannot run. `Simulation.initialize(renderer)` therefore picks the
   TSL compute backend only for `backend.isWebGPUBackend` and otherwise drives

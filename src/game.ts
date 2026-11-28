@@ -319,6 +319,8 @@ export class Game {
   }
 
   private rebuildGeometryMask(): void {
+    // Wait for every in-view tile so the mask never encodes a half-loaded map.
+    if (![...this.targetTileKeys].every((key) => this.loadedTileKeys.has(key))) return;
     const projectedOrigin = worldPositionFromLngLat(this.mapOrigin.lng, this.mapOrigin.lat);
     const fallbackZoom = this.currentZoom === this.tileZoomRange.minZoom ? this.tileZoomRange.maxZoom : this.currentZoom - 1;
     this.simulation.setGeometryMask(buildGeometryMask({

@@ -84,10 +84,9 @@ class SimulationRuntime {
     );
   }
 
+  /** Adopts a mask for the current view domain without moving settled dots. */
   setMask(mask: MaskData): void {
-    const previousCenterX = this.centerX;
-    const previousCenterZ = this.centerZ;
-    const previousRadius = this.radius;
+    const isFirstMask = this.mask === null;
     this.mask = mask;
     this.maskCellSize = mask.span / mask.resolution;
     this.maskOriginX = mask.centerX - mask.span / 2;
@@ -95,15 +94,9 @@ class SimulationRuntime {
     this.radius = mask.span / 2;
     this.centerX = mask.centerX;
     this.centerZ = mask.centerZ;
-
-    // Keep the population covering the new view rectangle.
-    const scale = previousRadius > 0 ? this.radius / previousRadius : 1;
-    for (let i = 0; i < this.count; i += 1) {
-      const p = i * 2;
-      this.positions[p] = this.centerX + (this.positions[p] - previousCenterX) * scale;
-      this.positions[p + 1] = this.centerZ + (this.positions[p + 1] - previousCenterZ) * scale;
-    }
-    this.relocateInvalidDots();
+    // Dots spawned before the first mask could not know where buildings are.
+    if (isFirstMask) this.resetPositions();
+    else this.relocateInvalidDots();
     this.emitDots();
   }
 
@@ -181,15 +174,38 @@ class SimulationRuntime {
     }
   }
 
+  /**
+   * Cleans up after a mask change: dots left outside the domain are moved back in
+   * (they are off-screen) and dots left inside a building are nudged to nearby
+   * walkable ground. Neither case teleports dots across the view.
+   */
   private relocateInvalidDots(): void {
+    const maxDistance = this.maskCellSize * 4;
     let moved = false;
     for (let i = 0; i < this.count; i += 1) {
       const p = i * 2;
-      if (this.isWalkable(this.positions[p], this.positions[p + 1])) continue;
-      const position = this.findValidSpawnPosition();
-      this.positions[p] = position.x;
-      this.positions[p + 1] = position.z;
-      moved = true;
+      const x = this.positions[p];
+      const z = this.positions[p + 1];
+      if (Math.abs(x - this.centerX) > this.radius || Math.abs(z - this.centerZ) > this.radius) {
+        // Pull dots that fell outside the view back to the nearest edge.
+        const edge = this.radius * 0.98;
+        this.positions[p] = Math.max(this.centerX - edge, Math.min(this.centerX + edge, x));
+        this.positions[p + 1] = Math.max(this.centerZ - edge, Math.min(this.centerZ + edge, z));
+        moved = true;
+        continue;
+      }
+      if (this.isWalkable(x, z)) continue;
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const angle = Math.random() * Math.PI * 2;
+        const distance = Math.random() * maxDistance;
+        const nextX = x + Math.cos(angle) * distance;
+        const nextZ = z + Math.sin(angle) * distance;
+        if (!this.isWalkable(nextX, nextZ)) continue;
+        this.positions[p] = nextX;
+        this.positions[p + 1] = nextZ;
+        moved = true;
+        break;
+      }
     }
     if (moved) this.emitDots();
   }

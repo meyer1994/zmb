@@ -19,7 +19,6 @@ import {
   max,
   min,
   sin,
-  sqrt,
   uint,
   uniform,
   vec2,
@@ -40,6 +39,8 @@ import type { SimulationCounts } from './simulation.types.ts';
 
 const GRID_SIZE = SIMULATION_GRID_RESOLUTION * SIMULATION_GRID_RESOLUTION;
 const MAX_INFECTION_RADIUS = SIMULATION_SETTING_RANGES.infectionRadius.max;
+/** Cells an agent may hop when it is stuck inside a blocked cell. */
+const LOCAL_ESCAPE_CELLS = 4;
 const DEFAULT_DOMAIN_HALF_SPAN = SIMULATION_DEFAULT_DOMAIN_SPAN / 2;
 const DOT_SPEED_MIN = 0.6;
 const DOT_SPEED_MAX = 1.5;
@@ -75,7 +76,7 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
   private populateGridCompute!: ComputeNode;
   private updateAgentsCompute!: ComputeNode;
   private infectSeedsCompute!: ComputeNode;
-  private rescaleCompute!: ComputeNode;
+  private relocateCompute!: ComputeNode;
 
   private readonly stepUniform = uniform(1 / 30);
   private readonly speedUniform = uniform(DEFAULT_SIMULATION_SETTINGS.agentSpeed);
@@ -85,8 +86,6 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
   private readonly domainHalfSpanUniform = uniform(DEFAULT_DOMAIN_HALF_SPAN);
   private readonly gridCellSizeUniform = uniform(SIMULATION_DEFAULT_DOMAIN_SPAN / SIMULATION_GRID_RESOLUTION);
   private readonly infectionSearchUniform = uniform(1);
-  private readonly rescaleFromUniform = uniform(new THREE.Vector3());
-  private readonly rescaleFactorUniform = uniform(1);
   private readonly timeUniform = uniform(0);
   private readonly seedCountUniform = uniform(0);
   private readonly seedSaltUniform = uniform(1);
@@ -100,6 +99,7 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
   private computeAccumulator = 0;
   private manualInfectionCount = 0;
   private domainHalfSpan = DEFAULT_DOMAIN_HALF_SPAN;
+  private hasMask = false;
   private infectedCountPending = false;
   private lastInfectedCountRead = 0;
   private lastCounts: SimulationCounts = { agents: -1, infected: -1 };
@@ -129,7 +129,10 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
     this.build();
   }
 
-  /** Applies a mask covering the current view domain, rescaling agents into it. */
+  /**
+   * Applies a mask covering the current view domain. Agent positions are left
+   * untouched so dots stay anchored to the ground while the view changes.
+   */
   setGeometryMask(mask: GeometryMask): void {
     if (mask.resolution !== SIMULATION_GRID_RESOLUTION) {
       console.warn(`Ignoring geometry mask with resolution ${mask.resolution}; expected ${SIMULATION_GRID_RESOLUTION}`);
@@ -140,20 +143,20 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
     (attribute.array as Uint32Array).set(this.maskValues);
     attribute.needsUpdate = true;
 
-    const previousCenter = this.agentCenterUniform.value.clone();
-    const previousHalfSpan = this.domainHalfSpan;
-    const halfSpan = mask.span / 2;
+    const isFirstMask = !this.hasMask;
+    this.hasMask = true;
     const cellSize = mask.span / mask.resolution;
-    this.domainHalfSpan = halfSpan;
-    this.domainHalfSpanUniform.value = halfSpan;
+    this.domainHalfSpan = mask.span / 2;
+    this.domainHalfSpanUniform.value = this.domainHalfSpan;
     this.gridCellSizeUniform.value = cellSize;
     this.infectionSearchUniform.value = Math.max(1, Math.ceil(MAX_INFECTION_RADIUS / cellSize));
     this.agentCenterUniform.value.set(mask.centerX, mask.centerZ);
 
-    if (halfSpan !== previousHalfSpan || mask.centerX !== previousCenter.x || mask.centerZ !== previousCenter.y) {
-      this.rescaleFromUniform.value.set(previousCenter.x, 0, previousCenter.y);
-      this.rescaleFactorUniform.value = previousHalfSpan > 0 ? halfSpan / previousHalfSpan : 1;
-      this.renderer.compute(this.rescaleCompute);
+    // Agents spawned before the first mask could not know where buildings are.
+    if (isFirstMask) {
+      this.reset(mask.centerX, mask.centerZ);
+    } else {
+      this.renderer.compute(this.relocateCompute);
     }
   }
 
@@ -225,7 +228,7 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
   /** Releases the GPU compute nodes and their storage buffers. */
   dispose(): void {
     this.running = false;
-    for (const node of [this.clearGridCompute, this.populateGridCompute, this.updateAgentsCompute, this.infectSeedsCompute, this.rescaleCompute]) {
+    for (const node of [this.clearGridCompute, this.populateGridCompute, this.updateAgentsCompute, this.infectSeedsCompute, this.relocateCompute]) {
       node.dispose();
     }
     for (const buffer of [this.positions, this.states, this.infectionGrid, this.walkabilityGrid]) {
@@ -278,16 +281,6 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
     this.clearGridCompute = Fn(() => {
       atomicStore(this.infectionGrid.element(instanceIndex), uint(0));
     })().compute(GRID_SIZE);
-
-    // Keeps the population covering the domain when the view rectangle changes.
-    this.rescaleCompute = Fn(() => {
-      const position = this.positions.element(instanceIndex);
-      position.assign(vec3(
-        position.x.sub(this.rescaleFromUniform.x).mul(this.rescaleFactorUniform).add(this.agentCenterUniform.x),
-        0,
-        position.z.sub(this.rescaleFromUniform.z).mul(this.rescaleFactorUniform).add(this.agentCenterUniform.y),
-      ));
-    })().compute(count);
 
     this.populateGridCompute = Fn(() => {
       const position = this.positions.element(instanceIndex);
@@ -370,26 +363,55 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
         const candidateIndex = uint(candidateZ.mul(SIMULATION_GRID_RESOLUTION).add(candidateX));
         const blocked = this.walkabilityGrid.element(candidateIndex).greaterThan(uint(0));
         If(blocked, () => {
-          const currentX = int(clamp(floor(position.x.sub(this.agentCenterUniform.x).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
-          const currentZ = int(clamp(floor(position.z.sub(this.agentCenterUniform.y).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
-          const currentIndex = uint(currentZ.mul(SIMULATION_GRID_RESOLUTION).add(currentX));
-          const currentBlocked = this.walkabilityGrid.element(currentIndex).greaterThan(uint(0));
-          If(currentBlocked, () => {
-            const angle = hash(float(instanceIndex).add(this.timeUniform).add(101)).mul(Math.PI * 2);
-            const radius = sqrt(hash(float(instanceIndex).add(this.timeUniform).add(211))).mul(this.domainHalfSpanUniform);
-            const spawn = vec3(
-              cos(angle).mul(radius).add(this.agentCenterUniform.x),
-              0,
-              sin(angle).mul(radius).add(this.agentCenterUniform.y),
-            );
-            const spawnX = int(clamp(floor(spawn.x.sub(this.agentCenterUniform.x).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
-            const spawnZ = int(clamp(floor(spawn.z.sub(this.agentCenterUniform.y).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
-            const spawnIndex = uint(spawnZ.mul(SIMULATION_GRID_RESOLUTION).add(spawnX));
-            If(this.walkabilityGrid.element(spawnIndex).equal(uint(0)), () => position.assign(spawn));
-          });
           state.x.addAssign(hash(float(instanceIndex).add(this.timeUniform).add(307)).sub(0.5).mul(Math.PI));
           state.z.assign(0.25);
         }).Else(() => position.assign(candidate));
+      });
+    })().compute(count);
+
+    // Cleans up after a mask change: agents left outside the domain are brought
+    // back in (they are off-screen), agents left inside a building are nudged to
+    // nearby walkable ground. Neither case teleports agents across the view.
+    this.relocateCompute = Fn(() => {
+      const position = this.positions.element(instanceIndex);
+      const offsetX = position.x.sub(this.agentCenterUniform.x);
+      const offsetZ = position.z.sub(this.agentCenterUniform.y);
+      const inDomain = offsetX.abs().lessThanEqual(this.domainHalfSpanUniform).and(offsetZ.abs().lessThanEqual(this.domainHalfSpanUniform));
+      If(inDomain.not(), () => {
+        // Pull agents that fell outside the view back to the nearest edge.
+        const edge = this.domainHalfSpanUniform.mul(0.98);
+        position.assign(vec3(
+          clamp(position.x, this.agentCenterUniform.x.sub(edge), this.agentCenterUniform.x.add(edge)),
+          0,
+          clamp(position.z, this.agentCenterUniform.y.sub(edge), this.agentCenterUniform.y.add(edge)),
+        ));
+      }).Else(() => {
+        const cellX = int(clamp(floor(offsetX.add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
+        const cellZ = int(clamp(floor(offsetZ.add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
+        const cellIndex = uint(cellZ.mul(SIMULATION_GRID_RESOLUTION).add(cellX));
+        If(this.walkabilityGrid.element(cellIndex).greaterThan(uint(0)), () => {
+          const angle = hash(float(instanceIndex).add(601)).mul(Math.PI * 2);
+          const distance = hash(float(instanceIndex).add(701)).mul(this.gridCellSizeUniform).mul(LOCAL_ESCAPE_CELLS);
+          const nearbyX = position.x.add(cos(angle).mul(distance));
+          const nearbyZ = position.z.add(sin(angle).mul(distance));
+          const nearbyCellX = int(clamp(floor(nearbyX.sub(this.agentCenterUniform.x).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
+          const nearbyCellZ = int(clamp(floor(nearbyZ.sub(this.agentCenterUniform.y).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
+          const nearbyIndex = uint(nearbyCellZ.mul(SIMULATION_GRID_RESOLUTION).add(nearbyCellX));
+          If(this.walkabilityGrid.element(nearbyIndex).equal(uint(0)), () => {
+            position.assign(vec3(nearbyX, 0, nearbyZ));
+          }).Else(() => {
+            const retryAngle = hash(float(instanceIndex).add(863)).mul(Math.PI * 2);
+            const retryDistance = hash(float(instanceIndex).add(929)).mul(this.gridCellSizeUniform).mul(LOCAL_ESCAPE_CELLS);
+            const retryX = position.x.add(cos(retryAngle).mul(retryDistance));
+            const retryZ = position.z.add(sin(retryAngle).mul(retryDistance));
+            const retryCellX = int(clamp(floor(retryX.sub(this.agentCenterUniform.x).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
+            const retryCellZ = int(clamp(floor(retryZ.sub(this.agentCenterUniform.y).add(this.domainHalfSpanUniform).div(this.gridCellSizeUniform)), 0, SIMULATION_GRID_RESOLUTION - 1));
+            const retryIndex = uint(retryCellZ.mul(SIMULATION_GRID_RESOLUTION).add(retryCellX));
+            If(this.walkabilityGrid.element(retryIndex).equal(uint(0)), () => {
+              position.assign(vec3(retryX, 0, retryZ));
+            });
+          });
+        });
       });
     })().compute(count);
 
@@ -419,15 +441,30 @@ export class GpuSimulation extends TypedEmitter<SimulationEvents> {
   }
 
   private spawnAgent(id: number, centerX: number, centerZ: number): void {
-    const angle = Math.random() * Math.PI * 2;
-    const radius = Math.sqrt(Math.random()) * this.domainHalfSpan;
-    this.positionData[id * 3] = centerX + Math.cos(angle) * radius;
+    let x = centerX;
+    let z = centerZ;
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = Math.sqrt(Math.random()) * this.domainHalfSpan;
+      x = centerX + Math.cos(angle) * radius;
+      z = centerZ + Math.sin(angle) * radius;
+      if (!this.isBlocked(x, z, centerX, centerZ)) break;
+    }
+    this.positionData[id * 3] = x;
     this.positionData[id * 3 + 1] = 0;
-    this.positionData[id * 3 + 2] = centerZ + Math.sin(angle) * radius;
+    this.positionData[id * 3 + 2] = z;
     this.stateData[id * 4] = Math.random() * Math.PI * 2;
     this.stateData[id * 4 + 1] = DOT_SPEED_MIN + Math.random() * (DOT_SPEED_MAX - DOT_SPEED_MIN);
     this.stateData[id * 4 + 2] = Math.random() * 2;
     this.stateData[id * 4 + 3] = 0;
+  }
+
+  private isBlocked(x: number, z: number, centerX: number, centerZ: number): boolean {
+    const cellSize = (this.domainHalfSpan * 2) / SIMULATION_GRID_RESOLUTION;
+    const cellX = Math.floor((x - centerX + this.domainHalfSpan) / cellSize);
+    const cellZ = Math.floor((z - centerZ + this.domainHalfSpan) / cellSize);
+    if (cellX < 0 || cellZ < 0 || cellX >= SIMULATION_GRID_RESOLUTION || cellZ >= SIMULATION_GRID_RESOLUTION) return false;
+    return this.maskValues[cellZ * SIMULATION_GRID_RESOLUTION + cellX] > 0;
   }
 
   private seedInitialInfections(): void {
