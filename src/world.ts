@@ -218,7 +218,7 @@ export class World {
       (this.dots.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.75 + this.dotBrightness * 2.25;
     }
     if (this.glows) {
-      (this.glows.material as THREE.MeshBasicMaterial).opacity = 0.8 + this.dotBrightness * 0.8;
+      (this.glows.material as THREE.MeshBasicMaterial).opacity = 0.8 + this.dotBrightness * 0.2;
     }
   }
 
@@ -291,7 +291,7 @@ export class World {
       map: World.makeGlowTexture(),
       color: this.style.dots.glow,
       transparent: true,
-      opacity: 0.8 + this.dotBrightness * 0.8,
+      opacity: 0.8 + this.dotBrightness * 0.2,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
@@ -326,7 +326,7 @@ export class World {
 
       this.glowDummy.position.set(x, 0.035, z);
       this.glowDummy.rotation.set(0, 0, 0);
-      const glowScale = 1.2 + this.dotBrightness * 6.8;
+      const glowScale = 1.2 + this.dotBrightness * 2.8;
       this.glowDummy.scale.set(glowScale, 1, glowScale);
       this.glowDummy.updateMatrix();
       this.glows.setMatrixAt(i, this.glowDummy.matrix);
