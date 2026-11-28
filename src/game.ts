@@ -1,9 +1,11 @@
 import { Timer } from 'three';
 
 import { CameraController, type CameraOptions, DEFAULT_CAMERA_DISTANCE } from './camera.ts';
+import { buildGeometryMask } from './geometry-mask.ts';
 import { KeyboardInputs, UIInputs } from './inputs.ts';
+import { SIMULATION_DOMAIN_RADIUS, SIMULATION_GRID_RESOLUTION } from './simulation.settings.ts';
 import { Simulation, type SimulationCounts } from './simulation.ts';
-import { Tiles } from './tiles.ts';
+import { type LoadedTile, Tiles } from './tiles.ts';
 import {
   DEFAULT_TILE_ZOOM_RANGE,
   lngLatFromLocalPosition,
@@ -12,7 +14,6 @@ import {
   tileZoomFromDistance,
   type TileZoomRange,
   worldPositionFromLngLat,
-  worldPositionFromLocal,
   xyzFromLocalPosition,
 } from './utils.ts';
 import { World, type WorldStyle, type WorldStyleName } from './world.ts';
@@ -63,6 +64,11 @@ export class Game {
   private activeTileKeys = new Set<string>();
   private readonly loadedTileKeys = new Set<string>();
   private readonly requestedTileKeys = new Set<string>();
+  private readonly tileData = new Map<string, LoadedTile>();
+  private domainCenterX = 0;
+  private domainCenterZ = 0;
+  private currentZoom = 14;
+  private maskTimer: ReturnType<typeof setTimeout> | null = null;
   private tilesReady = false;
   private readonly timer = new Timer();
   private initialized = false;
@@ -116,9 +122,9 @@ export class Game {
     this.uiInputs.on('input:coordinates', (latitude, longitude) => this.setCoordinates(latitude, longitude));
 
     // hook simulation to the view
-    this.simulation.on('update:dots', (frame) => this.world.updateDots(frame));
-    this.simulation.on('update:dot-source', (source) => this.world.setGpuDotSource(source));
-    this.simulation.on('update:counts', (counts) => this.updateSimulationCounts(counts));
+    this.simulation.on('model', (model) => this.world.setAgentModel(model));
+    this.simulation.on('dots', (frame) => this.world.updateDots(frame));
+    this.simulation.on('counts', (counts) => this.updateSimulationCounts(counts));
     // update view on camera update
     this.camera.on('update', () => this.updateCameraView());
 
@@ -126,9 +132,10 @@ export class Game {
       this.requestedTileKeys.delete(tile.key);
       if (!this.activeTileKeys.has(tile.key)) return;
       this.world.addTile(tile);
-      this.simulation.addTile(tile);
+      this.tileData.set(tile.key, tile);
       this.loadedTileKeys.add(tile.key);
       this.commitTileSetIfReady();
+      this.scheduleMaskRebuild();
     });
 
     window.addEventListener('resize', () => this.world.resize(window.innerWidth, window.innerHeight));
@@ -136,8 +143,8 @@ export class Game {
     const [maxZoom] = await Promise.all([this.tiles.initialize(), this.world.initialize()]);
     await this.simulation.initialize(this.world.renderer);
     this.tileZoomRange = { minZoom: Math.min(13, maxZoom), maxZoom };
-    this.simulation.setTileZoomRange(this.tileZoomRange);
     this.tilesReady = true;
+    if (this.simulation.model) this.world.setAgentModel(this.simulation.model);
     this.setCity('san-francisco');
     this.initialized = true;
   }
@@ -172,8 +179,11 @@ export class Game {
     this.world.setDotBrightness(this.camera.zoomOutFactor);
     const focus = this.camera.focus;
     const zoom = tileZoomFromDistance(this.camera.distance, this.world.camera.fov, this.tileZoomRange);
+    if (zoom !== this.currentZoom) {
+      this.currentZoom = zoom;
+      this.scheduleMaskRebuild();
+    }
     const center = xyzFromLocalPosition(focus.x, focus.z, this.mapOrigin, zoom);
-    this.simulation.setTileZoom(center.z);
     const tiles = this.tilesAround(center);
     this.syncActiveTiles(new Set(tiles.map((tile) => this.tileKey(tile))));
     if (this.tilesReady) {
@@ -209,7 +219,10 @@ export class Game {
       if (!this.activeTileKeys.has(key)) this.requestedTileKeys.delete(key);
     }
     this.world.setActiveTileKeys(this.activeTileKeys);
-    this.simulation.setActiveTileKeys(this.activeTileKeys);
+    for (const key of this.tileData.keys()) {
+      if (!this.activeTileKeys.has(key)) this.tileData.delete(key);
+    }
+    this.scheduleMaskRebuild();
   }
 
   private tilesAround(center: TileCoordinate): TileCoordinate[] {
@@ -246,8 +259,10 @@ export class Game {
     this.cityKey = cityKey;
     this.mapOrigin = origin;
     this.world.setMapOrigin(origin);
-    const position = worldPositionFromLngLat(origin.lng, origin.lat);
-    this.simulation.setCenter(position.x, position.z);
+    this.domainCenterX = 0;
+    this.domainCenterZ = 0;
+    this.simulation.reset(0, 0);
+    this.scheduleMaskRebuild();
     this.camera.focusAt(0, 0, DEFAULT_CAMERA_DISTANCE);
 
     const citySelect = document.querySelector<HTMLSelectElement>('[data-city-select]');
@@ -261,8 +276,34 @@ export class Game {
 
   private resetSimulationAtViewCenter(): void {
     const focus = this.camera.focus;
-    const center = worldPositionFromLocal(focus.x, focus.z, this.mapOrigin);
-    this.simulation.reset(center.x, center.z, focus.x, focus.z);
+    this.domainCenterX = focus.x;
+    this.domainCenterZ = focus.z;
+    this.simulation.reset(focus.x, focus.z);
+    this.scheduleMaskRebuild();
+  }
+
+  private scheduleMaskRebuild(): void {
+    if (this.maskTimer !== null) clearTimeout(this.maskTimer);
+    this.maskTimer = setTimeout(() => {
+      this.maskTimer = null;
+      this.rebuildGeometryMask();
+    }, 200);
+  }
+
+  private rebuildGeometryMask(): void {
+    const projectedOrigin = worldPositionFromLngLat(this.mapOrigin.lng, this.mapOrigin.lat);
+    const fallbackZoom = this.currentZoom === this.tileZoomRange.minZoom ? this.tileZoomRange.maxZoom : this.currentZoom - 1;
+    this.simulation.setGeometryMask(buildGeometryMask({
+      tiles: [...this.tileData.values()].filter((tile) => this.activeTileKeys.has(tile.key)),
+      centerX: this.domainCenterX,
+      centerZ: this.domainCenterZ,
+      span: SIMULATION_DOMAIN_RADIUS * 2,
+      resolution: SIMULATION_GRID_RESOLUTION,
+      worldOffsetX: projectedOrigin.x,
+      worldOffsetZ: projectedOrigin.z,
+      zoom: this.currentZoom,
+      fallbackZoom,
+    }));
   }
 
   private updateSimulationCounts(counts: SimulationCounts): void {

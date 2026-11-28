@@ -36,13 +36,23 @@ pnpm preview        # Preview the production build
 - `src/tiles.ts` — `Tiles` download coordinator plus decoded-tile types; accepts
   XYZ updates and emits `tile:ready` as worker results arrive, without a
   tile-data cache.
+- `src/tiles.types.ts` — shared decoded-tile and tile-event types.
 - `src/tiles.worker.ts` — vector-tile decoding, building normals, and packed
   walkability-mask preprocessing.
+- `src/geometry-mask.ts` — rasterizes active-tile walkability into the square
+  simulation-domain mask handed to the simulation.
 - `src/world.ts` — Three.js scene, floor textures, building meshes, hover
-  highlighting, and instanced dot rendering.
-- `src/simulation.ts` — camera-independent dot state, simulation timing, agent
-  and infection controls, and walkability masks; emits `update:dot` frames.
-- `src/simulation.settings.ts` — default simulation parameters and slider ranges.
+  highlighting, and dot rendering (GPU sprites or instanced meshes).
+- `src/simulation.ts` — backend-agnostic simulation facade (agent/infection
+  controls, counts, reset); picks the GPU or CPU backend once the renderer
+  knows whether WebGPU is available.
+- `src/simulation.gpu.ts` — Three.js TSL compute backend writing agent
+  positions/infection to storage buffers; emits an `AgentModel`.
+- `src/simulation.types.ts` — shared simulation counts and CPU `DotFrame` types.
+- `src/simulation.worker.ts` — CPU random-walker backend with mask-based
+  building avoidance and spatial-hash infection; emits batched frames.
+- `src/simulation.settings.ts` — default simulation parameters, slider ranges,
+  and the simulation domain radius/grid resolution.
 - `src/style.css` — app layout and styling.
 - `public/favicon.svg` — app favicon.
 
@@ -54,9 +64,16 @@ pnpm preview        # Preview the production build
 - Keep responsibilities typed and modular: `Game` gets its render root from a
   CSS selector, wires `input:*` events to `CameraController`, and uses
   `utils.xyzFromCamera()` on camera updates to call `Tiles.load(x, y, z)`.
-  `tile:ready` updates `World` and `Simulation` incrementally, and
-  `Simulation.update:dot` updates the dot instances in `World`; wire both
-  through `Game`. Do not add tile-view or tile-removal events.
+  `tile:ready` updates `World` and the mask/tile caches in `Game`, which pushes
+  `Simulation.setGeometryMask()`. `Simulation` emits `model` (GPU storage
+  buffers), `dots` (CPU frames), and `counts`; wire them through `Game`. Do not
+  add tile-view or tile-removal events.
+- WebGPU is optional: `WebGPURenderer` silently falls back to WebGL2, where TSL
+  compute cannot run. `Simulation.initialize(renderer)` therefore picks the
+  TSL compute backend only for `backend.isWebGPUBackend` and otherwise drives
+  `simulation.worker.ts`. Keep both backends in sync when changing behaviour.
+- Report simulation counts after every readback/frame; `counts` has a dedupe
+  cache that must be cleared when a backend is (re)created or started.
 - Vector-tile decoding, building bounds/normals, floor-texture rasterization,
   and walkability-mask generation run in a Web Worker. Keep GPU mesh creation on
   the main thread and let Three.js frustum-cull tile meshes.

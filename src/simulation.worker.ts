@@ -1,18 +1,28 @@
+/// <reference lib="webworker" />
+
 import { DEFAULT_SIMULATION_SETTINGS, SIMULATION_SETTING_RANGES } from './simulation.settings.ts';
-import type { WalkabilityMask } from './tiles.types.ts';
-import { tileLocalPosition, type TileZoomRange, xyzFromWorldPosition } from './utils.ts';
 
 const DOT_SPEED_MIN = 0.6;
 const DOT_SPEED_MAX = 1.5;
-const WANDER_RADIUS = 220;
 const INFECTION_GRID_CELL_SIZE = DEFAULT_SIMULATION_SETTINGS.infectionRadius;
 const INFECTION_CHECK_INTERVAL = 0.25;
 const MAX_SIMULATION_STEP = 0.05;
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
-interface DotFrame { positions: Float32Array; infected: Uint8Array; count: number; infectedCount: number; stepCount: number; elapsedSeconds: number }
-interface SimulationTile { key: string; x: number; y: number; z: number; mask: WalkabilityMask }
+
+export interface MaskData {
+  /** Scene-local center of the square domain covered by the mask. */
+  centerX: number;
+  centerZ: number;
+  /** World units covered by each side of the domain. */
+  span: number;
+  /** Cells per side. */
+  resolution: number;
+  /** 1 = blocked, 0 = walkable; indexed as `z * resolution + x`. */
+  blocked: Uint8Array;
+}
+
+interface DotFrame { positions: Float32Array; infected: Uint8Array; count: number; infectedCount: number }
 interface Point { x: number; z: number }
-interface WalkabilityTile { key: string; x: number; y: number; z: number; mask: WalkabilityMask }
 
 /** Lightweight random walkers with mask-based building avoidance and spatial-hash infection. */
 class SimulationRuntime {
@@ -24,12 +34,12 @@ class SimulationRuntime {
   private readonly infected: Uint8Array;
   private readonly pendingInfections: Uint8Array;
   private readonly infectionBuckets = new Map<number, number[]>();
-  private readonly walkabilityTiles = new Map<string, WalkabilityTile>();
-  private tileZoomRange: TileZoomRange = { minZoom: 13, maxZoom: 14 };
-  private tileZoomLevel = 14;
+  private mask: MaskData | null = null;
+  private maskCellSize = 1;
+  private maskOriginX = 0;
+  private maskOriginZ = 0;
+  private radius = 220;
   private startedAt: number | null = null;
-  private completedSteps = 0;
-  private elapsedSimulationSeconds = 0;
   private agentSpeed: number = DEFAULT_SIMULATION_SETTINGS.agentSpeed;
   private infectionRadius: number = DEFAULT_SIMULATION_SETTINGS.infectionRadius;
   private infectionRate: number = DEFAULT_SIMULATION_SETTINGS.infectionRate;
@@ -43,24 +53,19 @@ class SimulationRuntime {
   constructor(count: number, postFrame: (frame: DotFrame) => void, initialInfectedCount: number = DEFAULT_SIMULATION_SETTINGS.initialInfectedCount) {
     this.postFrame = postFrame;
     this.count = count;
+    this.initialInfectedCount = initialInfectedCount;
     this.positions = new Float32Array(count * 2);
     this.headings = new Float32Array(count);
     this.speeds = new Float32Array(count);
     this.turnTimers = new Float32Array(count);
     this.infected = new Uint8Array(count);
     this.pendingInfections = new Uint8Array(count);
-    this.setInitialInfectedCount(initialInfectedCount);
     this.seedInitialInfections();
-    this.setCenter(0, 0);
+    this.resetPositions();
   }
 
-  get startTime(): number | null { return this.startedAt; }
-  get stepCount(): number { return this.completedSteps; }
-  get elapsedSeconds(): number { return this.elapsedSimulationSeconds; }
-  get infections(): number { return this.infectedCount; }
-
   setAgentSpeed(speed: number): void {
-    this.agentSpeed = speed;
+    this.agentSpeed = clamp(speed, SIMULATION_SETTING_RANGES.agentSpeed.min, SIMULATION_SETTING_RANGES.agentSpeed.max);
   }
 
   setInfectionRadius(radius: number): void {
@@ -79,7 +84,16 @@ class SimulationRuntime {
     );
   }
 
-  addRandomInfectedDots(count = 10): number {
+  setMask(mask: MaskData): void {
+    this.mask = mask;
+    this.maskCellSize = mask.span / mask.resolution;
+    this.maskOriginX = mask.centerX - mask.span / 2;
+    this.maskOriginZ = mask.centerZ - mask.span / 2;
+    this.radius = mask.span / 2;
+    this.relocateInvalidDots();
+  }
+
+  addRandomInfectedDots(count = 10): void {
     const susceptible: number[] = [];
     for (let id = 0; id < this.count; id += 1) {
       if (!this.infected[id]) susceptible.push(id);
@@ -95,71 +109,28 @@ class SimulationRuntime {
       this.infectedCount += additions;
       this.emitDots();
     }
-    return additions;
-  }
-
-  setTileZoomRange(range: TileZoomRange): void {
-    this.tileZoomRange = range;
-    this.setTileZoom(this.tileZoomLevel);
-  }
-
-  setTileZoom(zoom: number): void {
-    const nextZoom = clamp(Math.floor(zoom), this.tileZoomRange.minZoom, this.tileZoomRange.maxZoom);
-    if (nextZoom === this.tileZoomLevel) return;
-    this.tileZoomLevel = nextZoom;
-    this.relocateInvalidDots();
   }
 
   start(): void {
     if (this.startedAt === null) this.startedAt = performance.now();
   }
 
-  setCenter(x: number, z: number): void {
-    this.centerX = x;
-    this.centerZ = z;
-    this.resetPositions();
-    this.emitDots();
-  }
-
-  reset(x: number, z: number): void {
-    this.centerX = x;
-    this.centerZ = z;
+  reset(centerX: number, centerZ: number): void {
+    this.centerX = centerX;
+    this.centerZ = centerZ;
     this.resetPositions();
     this.infected.fill(0);
     this.pendingInfections.fill(0);
     this.infectionBuckets.clear();
     this.seedInitialInfections();
     this.infectionCheckTime = 0;
-    this.completedSteps = 0;
-    this.elapsedSimulationSeconds = 0;
     if (this.startedAt !== null) this.startedAt = performance.now();
     this.emitDots();
   }
 
-  setActiveTileKeys(keys: Iterable<string>): void {
-    const activeKeys = new Set(keys);
-    for (const key of this.walkabilityTiles.keys()) {
-      if (!activeKeys.has(key)) this.walkabilityTiles.delete(key);
-    }
-  }
-
-  addTile(tile: SimulationTile): void {
-    if (this.walkabilityTiles.has(tile.key)) return;
-    this.walkabilityTiles.set(tile.key, {
-      key: tile.key,
-      x: tile.x,
-      y: tile.y,
-      z: tile.z,
-      mask: tile.mask,
-    });
-    this.relocateInvalidDots();
-  }
-
   tick(dt: number): void {
     this.start();
-    this.completedSteps += 1;
     const elapsed = Math.min(Math.max(dt, 0), MAX_SIMULATION_STEP);
-    this.elapsedSimulationSeconds += elapsed;
     if (elapsed <= 0) return;
 
     const substeps = Math.ceil(elapsed / MAX_SIMULATION_STEP);
@@ -200,7 +171,7 @@ class SimulationRuntime {
     let moved = false;
     for (let i = 0; i < this.count; i += 1) {
       const p = i * 2;
-      if (this.isValidPosition(this.positions[p], this.positions[p + 1])) continue;
+      if (this.isWalkable(this.positions[p], this.positions[p + 1])) continue;
       const position = this.findValidSpawnPosition();
       this.positions[p] = position.x;
       this.positions[p + 1] = position.z;
@@ -212,42 +183,32 @@ class SimulationRuntime {
   private findValidSpawnPosition(): Point {
     for (let attempt = 0; attempt < 128; attempt += 1) {
       const angle = Math.random() * Math.PI * 2;
-      const radius = Math.sqrt(Math.random()) * WANDER_RADIUS;
+      const radius = Math.sqrt(Math.random()) * this.radius;
       const candidate = { x: this.centerX + Math.cos(angle) * radius, z: this.centerZ + Math.sin(angle) * radius };
-      if (this.isValidPosition(candidate.x, candidate.z)) return candidate;
+      if (this.isWalkable(candidate.x, candidate.z)) return candidate;
     }
 
     const spacing = 8;
-    for (let radius = 0; radius <= WANDER_RADIUS; radius += spacing) {
+    for (let radius = 0; radius <= this.radius; radius += spacing) {
       const samples = Math.max(8, Math.ceil((Math.PI * 2 * radius) / spacing));
       for (let sample = 0; sample < samples; sample += 1) {
         const angle = (sample / samples) * Math.PI * 2;
         const x = this.centerX + Math.cos(angle) * radius;
         const z = this.centerZ + Math.sin(angle) * radius;
-        if (this.isValidPosition(x, z)) return { x, z };
+        if (this.isWalkable(x, z)) return { x, z };
       }
     }
 
     return { x: this.centerX, z: this.centerZ };
   }
 
-  private isValidPosition(x: number, z: number): boolean {
-    const currentZoom = this.tileZoomLevel;
-    const fallbackZoom = currentZoom === this.tileZoomRange.minZoom
-      ? this.tileZoomRange.maxZoom
-      : currentZoom - 1;
-    for (const zoom of [currentZoom, fallbackZoom]) {
-      const tileCoordinate = xyzFromWorldPosition(x, z, zoom);
-      const tile = this.walkabilityTiles.get(`${zoom}/${tileCoordinate.x}/${tileCoordinate.y}`);
-      if (!tile) continue;
-      const local = tileLocalPosition(x, z, tile);
-      const resolution = tile.mask.resolution;
-      const cellX = clamp(Math.floor(local.x * resolution), 0, resolution - 1);
-      const cellY = clamp(Math.floor(local.z * resolution), 0, resolution - 1);
-      const index = cellY * resolution + cellX;
-      return (tile.mask.blocked[index >>> 3] & (1 << (index & 7))) === 0;
-    }
-    return true;
+  private isWalkable(x: number, z: number): boolean {
+    const mask = this.mask;
+    if (!mask) return true;
+    const cellX = Math.floor((x - this.maskOriginX) / this.maskCellSize);
+    const cellZ = Math.floor((z - this.maskOriginZ) / this.maskCellSize);
+    if (cellX < 0 || cellZ < 0 || cellX >= mask.resolution || cellZ >= mask.resolution) return true;
+    return mask.blocked[cellZ * mask.resolution + cellX] === 0;
   }
 
   private advanceAgents(step: number): void {
@@ -265,13 +226,13 @@ class SimulationRuntime {
       let nextZ = currentZ + Math.sin(this.headings[i]) * this.speeds[i] * this.agentSpeed * step;
       const dx = nextX - this.centerX;
       const dz = nextZ - this.centerZ;
-      if (dx * dx + dz * dz > WANDER_RADIUS * WANDER_RADIUS) {
+      if (dx * dx + dz * dz > this.radius * this.radius) {
         this.headings[i] = Math.atan2(-dz, -dx) + (Math.random() - 0.5) * 0.7;
         nextX = currentX + Math.cos(this.headings[i]) * this.speeds[i] * this.agentSpeed * step;
         nextZ = currentZ + Math.sin(this.headings[i]) * this.speeds[i] * this.agentSpeed * step;
       }
 
-      if (this.isValidPosition(nextX, nextZ)) {
+      if (this.isWalkable(nextX, nextZ)) {
         this.positions[p] = nextX;
         this.positions[p + 1] = nextZ;
       } else {
@@ -283,8 +244,8 @@ class SimulationRuntime {
 
   private spreadInfection(dt: number): void {
     const cellSize = INFECTION_GRID_CELL_SIZE;
-    const gridWidth = Math.ceil((WANDER_RADIUS * 2) / cellSize) + 2;
-    const gridOffset = Math.ceil(WANDER_RADIUS / cellSize) + 1;
+    const gridWidth = Math.ceil((this.radius * 2) / cellSize) + 2;
+    const gridOffset = Math.ceil(this.radius / cellSize) + 1;
 
     for (const [key, bucket] of this.infectionBuckets) {
       if (bucket.length === 0) this.infectionBuckets.delete(key);
@@ -342,20 +303,18 @@ class SimulationRuntime {
     }
   }
 
-  /** Per-dot emits were too CPU intensive and crashed Firefox, so emit all dots in one batch. */
+  /** Dots are emitted as a single batch per tick; per-dot messages were too CPU intensive. */
   private emitDots(): void {
     this.postFrame({
       positions: this.positions,
       infected: this.infected,
       count: this.count,
       infectedCount: this.infectedCount,
-      stepCount: this.completedSteps,
-      elapsedSeconds: this.elapsedSimulationSeconds,
     });
   }
 }
 
-type WorkerCommand =
+export type WorkerCommand =
   | { type: 'initialize'; count: number; initialInfectedCount: number }
   | { type: 'start' }
   | { type: 'stop' }
@@ -363,12 +322,8 @@ type WorkerCommand =
   | { type: 'set-infection-radius'; radius: number }
   | { type: 'set-infection-rate'; rate: number }
   | { type: 'set-initial-infected-count'; count: number }
-  | { type: 'set-center'; x: number; z: number }
-  | { type: 'reset'; x: number; z: number }
-  | { type: 'set-zoom-range'; range: TileZoomRange }
-  | { type: 'set-zoom'; zoom: number }
-  | { type: 'set-active-tiles'; keys: string[] }
-  | { type: 'add-tile'; tile: SimulationTile }
+  | { type: 'reset'; centerX: number; centerZ: number }
+  | { type: 'set-mask'; mask: MaskData }
   | { type: 'add-infected'; count: number }
   | { type: 'frame-consumed' };
 
@@ -392,10 +347,7 @@ function sendFrame(frame: DotFrame): void {
   const positions = frame.positions.slice();
   const infected = frame.infected.slice();
   frameInFlight = true;
-  workerScope.postMessage({
-    type: 'frame',
-    frame: { ...frame, positions, infected },
-  }, [positions.buffer, infected.buffer]);
+  workerScope.postMessage({ type: 'frame', frame: { ...frame, positions, infected } }, [positions.buffer, infected.buffer]);
 }
 
 function runSimulationStep(): void {
@@ -436,23 +388,11 @@ workerScope.addEventListener('message', (event) => {
     case 'set-initial-infected-count':
       runtime?.setInitialInfectedCount(command.count);
       break;
-    case 'set-center':
-      runtime?.setCenter(command.x, command.z);
-      break;
     case 'reset':
-      runtime?.reset(command.x, command.z);
+      runtime?.reset(command.centerX, command.centerZ);
       break;
-    case 'set-zoom-range':
-      runtime?.setTileZoomRange(command.range);
-      break;
-    case 'set-zoom':
-      runtime?.setTileZoom(command.zoom);
-      break;
-    case 'set-active-tiles':
-      runtime?.setActiveTileKeys(command.keys);
-      break;
-    case 'add-tile':
-      runtime?.addTile(command.tile);
+    case 'set-mask':
+      runtime?.setMask(command.mask);
       break;
     case 'add-infected':
       runtime?.addRandomInfectedDots(command.count);
@@ -462,3 +402,5 @@ workerScope.addEventListener('message', (event) => {
       break;
   }
 });
+
+export {};

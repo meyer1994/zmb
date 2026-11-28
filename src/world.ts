@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { float, instanceIndex, select, uniform, vec3 } from 'three/tsl';
-import { SpriteNodeMaterial, WebGPURenderer } from 'three/webgpu';
+import { mix, uniform } from 'three/tsl';
+import { MeshStandardNodeMaterial, SpriteNodeMaterial, WebGPURenderer } from 'three/webgpu';
 
-import type { DotFrame, GpuDotSource } from './simulation.ts';
+import type { AgentModel, DotFrame } from './simulation.ts';
 import type { BuildingGeometryData, DecodedTileData, LoadedTile } from './tiles.types.ts';
-import { type MapOrigin, type TileCoordinate, tilePosition, tileSpan, worldPositionFromLngLat } from './utils.ts';
+import { type MapOrigin, type TileCoordinate, tilePosition, tileSpan } from './utils.ts';
 
 interface RenderedTile extends TileCoordinate {
   key: string;
@@ -274,7 +274,7 @@ export class World {
   private dotBrightness = 0;
   private readonly hemisphereLight: THREE.HemisphereLight;
   private readonly sunlight: THREE.DirectionalLight;
-  private readonly buildingMaterial = new THREE.MeshStandardMaterial({
+  private readonly buildingMaterial = new MeshStandardNodeMaterial({
     color: '#ffffff',
     roughness: 0.92,
     vertexColors: true,
@@ -284,17 +284,18 @@ export class World {
   private readonly hoverRaycaster = new THREE.Raycaster();
   private readonly hoverPointer = new THREE.Vector2();
   private readonly hoverColor = new THREE.Color();
+  private agentDots: THREE.Sprite | null = null;
+  private agentGlows: THREE.Sprite | null = null;
+  private readonly glowScale = uniform(new THREE.Vector2(1.2, 1.2));
+  private readonly healthyColor = uniform(new THREE.Vector3(1, 1, 1));
+  private readonly infectedColor = uniform(new THREE.Vector3(0, 1, 0));
   private readonly dotTint = new THREE.Color();
-  private dotInfectionStates = new Uint8Array();
-  private dotColorsDirty = true;
   private readonly dotDummy = new THREE.Object3D();
   private readonly glowDummy = new THREE.Object3D();
+  private dotInfectionStates = new Uint8Array();
+  private dotColorsDirty = true;
   private dots: THREE.InstancedMesh | null = null;
   private glows: THREE.InstancedMesh | null = null;
-  private gpuDots: THREE.Sprite | null = null;
-  private gpuGlows: THREE.Sprite | null = null;
-  private readonly gpuGlowScale = uniform(new THREE.Vector2(1.2, 1.2));
-  private dotFrame: DotFrame | null = null;
   private mapOrigin: MapOrigin = { lng: 0, lat: 0 };
   private hoveredBuilding: { tileKey: string; index: number; originalColors: Float32Array } | null = null;
 
@@ -339,7 +340,6 @@ export class World {
   setMapOrigin(origin: MapOrigin): void {
     this.mapOrigin = origin;
     this.updateTilePositions();
-    if (this.dotFrame) this.updateDotInstances(this.dotFrame, origin);
   }
 
   setStyle(style: WorldStyleName | WorldStyle): void {
@@ -351,7 +351,7 @@ export class World {
     this.hemisphereLight.groundColor.set(this.style.hemisphereGround);
     this.sunlight.color.set(this.style.sunlight);
     this.hoverColor.set(this.style.hoveredBuilding);
-    this.dotColorsDirty = true;
+    this.updateDotColors();
     this.updateDotBlending();
 
     for (const tile of this.tileGroups.values()) {
@@ -367,64 +367,146 @@ export class World {
     }
   }
 
-  updateDots(frame: DotFrame): void {
-    this.dotFrame = frame;
-    this.ensureDotMeshes(frame.count);
-    this.updateDotInstances(frame, this.mapOrigin);
-  }
-
-  /** Renders GPU-resident agents straight from the simulation's storage buffers. */
-  setGpuDotSource(source: GpuDotSource | null): void {
-    if (this.gpuDots) {
-      this.scene.remove(this.gpuDots);
-      (this.gpuDots.material as THREE.Material).dispose();
-      this.gpuDots = null;
-    }
-    if (this.gpuGlows) {
-      this.scene.remove(this.gpuGlows);
-      const material = this.gpuGlows.material as SpriteNodeMaterial;
-      material.map?.dispose();
-      material.dispose();
-      this.gpuGlows = null;
-    }
-    if (!source) return;
+  /** Renders the GPU-resident agents straight from the simulation's storage buffers. */
+  setAgentModel(model: AgentModel | null): void {
+    this.disposeAgentDots();
+    this.disposeDotMeshes();
+    if (!model) return;
 
     const dotMaterial = new SpriteNodeMaterial();
-    dotMaterial.positionNode = source.positions.toAttribute();
-    dotMaterial.colorNode = select(source.states.element(instanceIndex).w.greaterThan(0.5), vec3(0, 1, 0), vec3(1));
+    dotMaterial.positionNode = model.position;
+    dotMaterial.colorNode = mix(this.healthyColor, this.infectedColor, model.infection);
     dotMaterial.scaleNode = uniform(new THREE.Vector2(DOT_RADIUS * 2, DOT_RADIUS * 2));
-    dotMaterial.opacityNode = float(1);
     dotMaterial.transparent = true;
-    this.gpuDots = new THREE.Sprite(dotMaterial);
-    this.gpuDots.count = source.count;
-    this.gpuDots.frustumCulled = false;
+    dotMaterial.toneMapped = false;
+    this.agentDots = new THREE.Sprite(dotMaterial);
+    this.agentDots.count = model.count;
+    this.agentDots.frustumCulled = false;
 
     const glowMaterial = new SpriteNodeMaterial({ map: World.makeGlowTexture() });
-    glowMaterial.positionNode = source.positions.toAttribute();
-    glowMaterial.colorNode = select(source.states.element(instanceIndex).w.greaterThan(0.5), vec3(0, 1, 0), vec3(1));
-    glowMaterial.scaleNode = this.gpuGlowScale;
+    glowMaterial.positionNode = model.position;
+    glowMaterial.colorNode = mix(this.healthyColor, this.infectedColor, model.infection);
+    glowMaterial.scaleNode = this.glowScale;
     glowMaterial.transparent = true;
     glowMaterial.depthWrite = false;
     glowMaterial.blending = isLightBackground(this.style.background) ? THREE.NormalBlending : THREE.AdditiveBlending;
     glowMaterial.toneMapped = false;
-    this.gpuGlows = new THREE.Sprite(glowMaterial);
-    this.gpuGlows.count = source.count;
-    this.gpuGlows.frustumCulled = false;
-    this.gpuGlows.renderOrder = 1;
+    this.agentGlows = new THREE.Sprite(glowMaterial);
+    this.agentGlows.count = model.count;
+    this.agentGlows.frustumCulled = false;
+    this.agentGlows.renderOrder = 1;
 
-    this.applyGpuGlowScale();
-    this.scene.add(this.gpuGlows, this.gpuDots);
+    this.setDotBrightness(this.dotBrightness);
+    this.scene.add(this.agentGlows, this.agentDots);
+  }
+
+  /** Renders a CPU simulation snapshot with instanced meshes. */
+  updateDots(frame: DotFrame): void {
+    this.disposeAgentDots();
+    this.ensureDotMeshes(frame.count);
+    this.updateDotInstances(frame);
   }
 
   setDotBrightness(zoomOutFactor: number): void {
     this.dotBrightness = Math.max(0, Math.min(1, zoomOutFactor));
+    this.glowScale.value.setScalar(1.2 + this.dotBrightness * 2.8);
+    if (this.dots) (this.dots.material as THREE.MeshBasicMaterial).color.setScalar(0.7 + this.dotBrightness * 0.3);
+    if (this.glows) (this.glows.material as THREE.MeshBasicMaterial).opacity = 0.8 + this.dotBrightness * 0.4;
+  }
+
+  private disposeAgentDots(): void {
+    if (this.agentDots) {
+      this.scene.remove(this.agentDots);
+      (this.agentDots.material as THREE.Material).dispose();
+      this.agentDots = null;
+    }
+    if (this.agentGlows) {
+      this.scene.remove(this.agentGlows);
+      const material = this.agentGlows.material as SpriteNodeMaterial;
+      material.map?.dispose();
+      material.dispose();
+      this.agentGlows = null;
+    }
+  }
+
+  private disposeDotMeshes(): void {
     if (this.dots) {
-      (this.dots.material as THREE.MeshBasicMaterial).color.setScalar(0.7 + this.dotBrightness * 0.3);
+      this.scene.remove(this.dots);
+      this.dots.geometry.dispose();
+      (this.dots.material as THREE.Material).dispose();
+      this.dots = null;
     }
     if (this.glows) {
-      (this.glows.material as THREE.MeshBasicMaterial).opacity = 0.8 + this.dotBrightness * 0.4;
+      this.scene.remove(this.glows);
+      this.glows.geometry.dispose();
+      const material = this.glows.material as THREE.MeshBasicMaterial;
+      material.map?.dispose();
+      material.dispose();
+      this.glows = null;
     }
-    this.applyGpuGlowScale();
+  }
+
+  private ensureDotMeshes(count: number): void {
+    if (this.dots?.count === count) return;
+    this.disposeDotMeshes();
+    const dotMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false });
+    dotMaterial.color.setScalar(0.7 + this.dotBrightness * 0.3);
+    this.dots = new THREE.InstancedMesh(new THREE.SphereGeometry(DOT_RADIUS, 7, 5), dotMaterial, count);
+    this.dotInfectionStates = new Uint8Array(count);
+    this.dots.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.dots.frustumCulled = false;
+
+    const glowGeometry = new THREE.PlaneGeometry(1, 1);
+    glowGeometry.rotateX(-Math.PI / 2);
+    const glowMaterial = new THREE.MeshBasicMaterial({
+      map: World.makeGlowTexture(),
+      color: '#ffffff',
+      transparent: true,
+      opacity: 0.8 + this.dotBrightness * 0.4,
+      depthWrite: false,
+      blending: isLightBackground(this.style.background) ? THREE.NormalBlending : THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    this.glows = new THREE.InstancedMesh(glowGeometry, glowMaterial, count);
+    this.glows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.glows.frustumCulled = false;
+    this.glows.renderOrder = 1;
+    this.scene.add(this.glows, this.dots);
+    this.dotColorsDirty = true;
+  }
+
+  private updateDotInstances(frame: DotFrame): void {
+    if (!this.dots || !this.glows) return;
+    const { healthy, infected } = this.style.dots;
+    const glowScale = 1.2 + this.dotBrightness * 2.8;
+    let colorsChanged = false;
+    for (let i = 0; i < frame.count; i += 1) {
+      if (this.dotColorsDirty || this.dotInfectionStates[i] !== frame.infected[i]) {
+        this.dotInfectionStates[i] = frame.infected[i];
+        this.dotTint.set(frame.infected[i] ? infected : healthy);
+        this.dots.setColorAt(i, this.dotTint);
+        this.glows.setColorAt(i, this.dotTint);
+        colorsChanged = true;
+      }
+      const x = frame.positions[i * 2];
+      const z = frame.positions[i * 2 + 1];
+      this.dotDummy.position.set(x, DOT_RADIUS, z);
+      this.dotDummy.updateMatrix();
+      this.dots.setMatrixAt(i, this.dotDummy.matrix);
+
+      this.glowDummy.position.set(x, 0.035, z);
+      this.glowDummy.scale.set(glowScale, 1, glowScale);
+      this.glowDummy.updateMatrix();
+      this.glows.setMatrixAt(i, this.glowDummy.matrix);
+    }
+    this.dotColorsDirty = false;
+    this.dots.instanceMatrix.needsUpdate = true;
+    this.glows.instanceMatrix.needsUpdate = true;
+    if (colorsChanged) {
+      if (this.dots.instanceColor) this.dots.instanceColor.needsUpdate = true;
+      if (this.glows.instanceColor) this.glows.instanceColor.needsUpdate = true;
+    }
   }
 
   resize(width: number, height: number): void {
@@ -474,86 +556,12 @@ export class World {
     this.renderer.render(this.scene, this.camera);
   }
 
-  private ensureDotMeshes(count: number): void {
-    if (this.dots?.count === count) return;
-    if (this.dots) {
-      this.scene.remove(this.dots);
-      this.dots.geometry.dispose();
-      const materials = Array.isArray(this.dots.material) ? this.dots.material : [this.dots.material];
-      for (const material of materials) material.dispose();
-    }
-    if (this.glows) {
-      this.scene.remove(this.glows);
-      this.glows.geometry.dispose();
-      const material = this.glows.material as THREE.MeshBasicMaterial;
-      material.map?.dispose();
-      material.dispose();
-    }
-    const dotMaterial = new THREE.MeshBasicMaterial({
-      color: '#ffffff',
-      toneMapped: false,
-    });
-    dotMaterial.color.setScalar(0.7 + this.dotBrightness * 0.3);
-    this.dots = new THREE.InstancedMesh(new THREE.SphereGeometry(DOT_RADIUS, 7, 5), dotMaterial, count);
-    this.dotInfectionStates = new Uint8Array(count);
-    this.dots.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.dots.frustumCulled = false;
-
-    const glowGeometry = new THREE.PlaneGeometry(1, 1);
-    glowGeometry.rotateX(-Math.PI / 2);
-    const glowMaterial = new THREE.MeshBasicMaterial({
-      map: World.makeGlowTexture(),
-      color: '#ffffff',
-      transparent: true,
-      opacity: 0.8 + this.dotBrightness * 0.4,
-      depthWrite: false,
-      blending: isLightBackground(this.style.background) ? THREE.NormalBlending : THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
-    this.glows = new THREE.InstancedMesh(glowGeometry, glowMaterial, count);
-    this.glows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.glows.frustumCulled = false;
-    this.glows.renderOrder = 1;
-    this.scene.add(this.glows, this.dots);
+  private updateDotColors(): void {
+    const healthy = new THREE.Color(this.style.dots.healthy);
+    const infected = new THREE.Color(this.style.dots.infected);
+    this.healthyColor.value.set(healthy.r, healthy.g, healthy.b);
+    this.infectedColor.value.set(infected.r, infected.g, infected.b);
     this.dotColorsDirty = true;
-  }
-
-  private updateDotInstances(frame: DotFrame, origin: MapOrigin): void {
-    if (!this.dots || !this.glows) return;
-    const projectedOrigin = worldPositionFromLngLat(origin.lng, origin.lat);
-    let infectionColorsChanged = false;
-    const { healthy, infected } = this.style.dots;
-    for (let i = 0; i < frame.count; i += 1) {
-      if (this.dotColorsDirty || this.dotInfectionStates[i] !== frame.infected[i]) {
-        this.dotInfectionStates[i] = frame.infected[i];
-        this.dotTint.set(frame.infected[i] ? infected : healthy);
-        this.dots.setColorAt(i, this.dotTint);
-        this.glows.setColorAt(i, this.dotTint);
-        infectionColorsChanged = true;
-      }
-      const x = frame.positions[i * 2] - projectedOrigin.x;
-      const z = frame.positions[i * 2 + 1] - projectedOrigin.z;
-      this.dotDummy.position.set(x, DOT_RADIUS, z);
-      this.dotDummy.rotation.y = 0;
-      this.dotDummy.scale.setScalar(1);
-      this.dotDummy.updateMatrix();
-      this.dots.setMatrixAt(i, this.dotDummy.matrix);
-
-      this.glowDummy.position.set(x, 0.035, z);
-      this.glowDummy.rotation.set(0, 0, 0);
-      const glowScale = 1.2 + this.dotBrightness * 2.8;
-      this.glowDummy.scale.set(glowScale, 1, glowScale);
-      this.glowDummy.updateMatrix();
-      this.glows.setMatrixAt(i, this.glowDummy.matrix);
-    }
-    this.dotColorsDirty = false;
-    this.dots.instanceMatrix.needsUpdate = true;
-    this.glows.instanceMatrix.needsUpdate = true;
-    if (infectionColorsChanged) {
-      if (this.dots.instanceColor) this.dots.instanceColor.needsUpdate = true;
-      if (this.glows.instanceColor) this.glows.instanceColor.needsUpdate = true;
-    }
   }
 
   private updateDotBlending(): void {
@@ -563,15 +571,10 @@ export class World {
       material.blending = blending;
       material.needsUpdate = true;
     }
-    if (this.gpuGlows) {
-      const material = this.gpuGlows.material as SpriteNodeMaterial;
-      material.blending = blending;
-      material.needsUpdate = true;
-    }
-  }
-
-  private applyGpuGlowScale(): void {
-    this.gpuGlowScale.value.setScalar(1.2 + this.dotBrightness * 2.8);
+    if (!this.agentGlows) return;
+    const material = this.agentGlows.material as SpriteNodeMaterial;
+    material.blending = blending;
+    material.needsUpdate = true;
   }
 
   private static makeGlowTexture(): THREE.CanvasTexture {
@@ -666,7 +669,7 @@ export class World {
     const span = tileSpan(zoom);
     const groundGeometry = new THREE.PlaneGeometry(span * 0.998, span * 0.998);
     groundGeometry.rotateX(-Math.PI / 2);
-    const groundMaterial = new THREE.MeshStandardMaterial({ map: this.makeFloorTexture(decoded, span), roughness: 1 });
+    const groundMaterial = new MeshStandardNodeMaterial({ map: this.makeFloorTexture(decoded, span), roughness: 1 });
     const ground = new THREE.Mesh(groundGeometry, groundMaterial);
     ground.position.set(span / 2, -0.02, span / 2);
     ground.userData.ownsMaterial = true;

@@ -13,3 +13,8 @@ export const SIMULATION_SETTING_RANGES = {
   infectionRate: { min: 0.05, max: 2, step: 0.05 },
   initialInfectedCount: { min: 1, max: 100, step: 1 },
 } as const;
+
+/** Radius of the square simulation domain in scene units (world scale ≈ 20 m). */
+export const SIMULATION_DOMAIN_RADIUS = 220;
+/** Cells per side of the walkability mask consumed by every simulation backend. */
+export const SIMULATION_GRID_RESOLUTION = 512;
