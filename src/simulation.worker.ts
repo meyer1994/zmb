@@ -2,8 +2,8 @@ import type { WalkabilityMask } from './tiles.types.ts';
 import { tileLocalPosition, type TileZoomRange, xyzFromWorldPosition } from './utils.ts';
 
 const DEFAULT_DOT_COUNT = 10_000;
-const DOT_SPEED_MIN = 0.3;
-const DOT_SPEED_MAX = 0.75;
+const DOT_SPEED_MIN = 0.6;
+const DOT_SPEED_MAX = 1.5;
 const WANDER_RADIUS = 220;
 const INFECTION_RADIUS = 0.25;
 const INFECTION_RATE = 0.6;

@@ -34,6 +34,8 @@ const WANDER_RADIUS = 220;
 const INFECTION_RADIUS = 0.25;
 const INFECTION_RATE = 0.6;
 const DOT_RADIUS = 0.05;
+const DOT_SPEED_MIN = 0.6;
+const DOT_SPEED_MAX = 1.5;
 const GRID_RESOLUTION = 512;
 const GRID_SIZE = GRID_RESOLUTION * GRID_RESOLUTION;
 const GRID_CELL_SIZE = (WANDER_RADIUS * 2) / GRID_RESOLUTION;
@@ -90,7 +92,7 @@ export class GpuSimulation {
       initialPositions[id * 3 + 1] = 0;
       initialPositions[id * 3 + 2] = Math.sin(angle) * radius;
       initialStates[id * 4] = Math.random() * Math.PI * 2;
-      initialStates[id * 4 + 1] = 0.3 + Math.random() * 0.45;
+      initialStates[id * 4 + 1] = DOT_SPEED_MIN + Math.random() * (DOT_SPEED_MAX - DOT_SPEED_MIN);
       initialStates[id * 4 + 2] = Math.random() * 2;
       initialStates[id * 4 + 3] = 0;
     }
